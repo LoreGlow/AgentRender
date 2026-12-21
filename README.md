@@ -188,15 +188,32 @@ All metrics below are reproduced verbatim from [`benchmark_suite/v4_audited_resu
 | `V1_StaticCam_RoundTrip_StressLab` | 48.55s / 69.20s | **23.26s** (`video_temporal_roi`) | **2.09×** *(2.97× cold)* | **37.06 dB** (`0.9889`) | **12.46s** (`video_temporal_roi`) | **3.90×** *(5.56× cold)* | 34.46 dB (`0.9678`) |
 | `V2_MovingCam_Dolly_StressLab` | 47.89s / 68.60s | 50.92s (`video_opt`) | 0.94× *(1.35× cold)* | **42.31 dB** (`0.9932`) | **15.38s** (`video_hybrid_metal`) | **3.11×** *(4.46× cold)* | 33.87 dB (`0.9569`) |
 
+### 5. Unreal Engine 5.9 Persistent Offscreen Metal GPU Backend (`v0.5.0-ue`, Apple M5)
+
+All UE 5.9 numbers below are reproduced verbatim from [`benchmark_suite/v5_ue5_audited_results/ue5_audit_results.json`](benchmark_suite/v5_ue5_audited_results/ue5_audit_results.json) on `/Game/RelicShrine/RelicShrineMap` (130 actors) using our **Persistent Offscreen UE 5.9 Metal GPU Daemon** (`agentrender/backends/ue_daemon.py`), **Zero-NumPy Pure-`ctypes` Apple Metal 3.1 Bridge**, **Verified 78.94 dB Reverse-Z Asymmetric Sub-Frustum Dirty-ROI**, and **Unlocked `t.MaxFPS 300` Slate Tick Dispatch** (all 3 live P0 probes passed):
+
+| UE 5.9 Workload | `UE_M0_PersistGPU` / `UE_M0_ColdCLI` | `AgentRender-UE5` | **Speedup (`vs Persist` / `vs Cold`)** | **Full PSNR / 16px-Seam PSNR (11×11 SSIM)** |
+| :--- | ---: | ---: | :---: | :--- |
+| **1080p `Strict` Sub-Frustum ROI** (`1920×1080`) | 95.26 ms / 26,872.8 ms | **25.79 ms** *(256×256 RT)* | **3.69×** / **1,042.0×** | **53.21 dB** / **42.83 dB** (`0.9998`) |
+| **4K UHD `Strict` Sub-Frustum ROI** (`3840×2160`) | 315.23 ms / 26,872.8 ms | **52.04 ms** *(512×512 RT)* | **6.06×** / **516.4×** | **55.77 dB** / **42.29 dB** (`0.9999`) |
+| **1080p 24-Frame Video `TemporalROI`** (`render_video`) | 2,824.8 ms (`8.5 FPS`) / 644.9s | **554.0 ms (`43.32 FPS`)** | **5.10×** / **1,164.0×** | **56.38 dB mean** / `53.08 dB` min (`0.9999`) |
+| **1080p `Fast` 72% Nyquist + Metal CAS** | 95.26 ms / 26,872.8 ms | **71.04 ms** | **1.34×** / **378.3×** | **43.49 dB** (`0.9957`) |
+| **1080p Framing Preview** (`480×270 → 1080p Metal`) | 95.26 ms / 26,872.8 ms | **32.71 ms** | **2.91×** / **821.5×** | *(preview tier)* |
+| **11-Step Real UE5 AI Agent Workflow** (`1080p`) | 2.19s / 295.6s | **0.46s** | **4.80×** / **13.7×** *(incl. boot)* | **99.99 dB** (`1.0000`) |
+
+![Unreal Engine 5.9 1080p Strict Sub-Frustum ROI vs M0_PersistGPU](comparison_gallery/v5_compare_UE5_RelicShrine_1080p_StrictROI.png)
+
+> Launch UE 5.9 via the exact same SDK & CLI: `agentrender serve --scene path/to/Project.uproject --ue-map /Game/Path/Map --port 9922` (or `AgentRenderClient.connect_or_spawn("Project.uproject", ue_map="/Game/...")`).
+
 ---
 
 ## Scope, Honest Limitations & Roadmap
 
-- **Deployment Scope (`v0.4-preview`)**: Designed as a **trusted single-user local preview & authoring accelerator** for Blender 4.x (Apple Silicon Metal 3.1 primary, Linux/Windows NumPy fallback). One daemon owns one shared 3D workspace; multi-user isolation requires spawning one daemon per user (`--port` + `--out`).
-- **Physical ROI Boundary**: `cycles_roi` reuses cached pixels outside the dirty bounding box + shadow cone; off-ROI mirror reflections or distant global bounce shifts update when running full-frame `FINAL_RENDER`.
-- **Unreal Engine 5.8/5.9**: `agentrender/backends/ue_adapter.py` currently provides AI Draft/Final INI profile generation and headless launcher wrapping only (no UE frame-time speedup claims are made yet).
-- **Roadmap (`v0.5+`)**:
-  - [ ] UE 5.9 persistent headless daemon + `FSceneViewExtension` ViewRect ROI & Metal zero-copy plugin
+- **Deployment Scope (`v0.5.0-ue`)**: Designed as a **trusted single-user local preview & authoring accelerator** for **Blender 4.x** and **Unreal Engine 5.9** (Apple Silicon Metal 3.1 primary, Linux/Windows NumPy fallback). One daemon owns one shared 3D workspace; multi-user isolation requires spawning one daemon per user (`--port` + `--out`).
+- **Physical ROI Boundary**: `cycles_roi` / `ue_roi` reuses cached pixels outside the dirty bounding box + shadow cone; off-ROI mirror reflections or distant global bounce shifts update when running full-frame `FINAL_RENDER`.
+- **Roadmap (`v0.6+`)**:
+  - [x] **Unreal Engine 5.9 persistent offscreen Metal GPU daemon + Reverse-Z Asymmetric Sub-Frustum Dirty-ROI + 43.3 FPS Temporal-ROI Video** *(shipped in `v0.5.0-ue`!)*
+  - [ ] UE 5.9 C++ `FSceneViewExtension` zero-copy GPU readback plugin (eliminating remaining `15 ms` PNG export overhead)
   - [ ] CUDA / OptiX native C++ backend for Linux/Windows NVIDIA GPUs
   - [ ] Multi-tenant worker pool & live VLM agent task-success benchmark suite
 

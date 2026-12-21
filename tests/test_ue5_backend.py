@@ -1,0 +1,84 @@
+"""
+Unit tests for AgentRender v5.0 Unreal Engine 5.9 backend components:
+  1. Exact UE5 Reverse-Z Asymmetric Sub-Frustum projection matrix invariants
+  2. Asymmetric off-center ROI corner NDC mapping verification
+  3. Audited UE 5.9 benchmark manifest schema & P0 probe verification
+"""
+import json
+import math
+import os
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+
+def _subfrustum_params(fov_h_deg: float, w: int, h: int, u0: float, v0: float, u1: float, v1: float):
+    """Pure-Python mirror of ue_daemon._make_ue_subfrustum_matrix math (no `unreal` module needed)."""
+    half_w = math.tan(math.radians(fov_h_deg * 0.5))
+    half_h = half_w * (float(h) / float(w))
+    left = (2.0 * u0 - 1.0) * half_w
+    right = (2.0 * u1 - 1.0) * half_w
+    bottom = (2.0 * v0 - 1.0) * half_h
+    top = (2.0 * v1 - 1.0) * half_h
+    sx = 2.0 / (right - left)
+    sy = 2.0 / (top - bottom)
+    ox = (left + right) / (left - right)
+    oy = (bottom + top) / (bottom - top)
+    return sx, sy, ox, oy
+
+
+class TestUE5Backend(unittest.TestCase):
+    def test_ue5_full_frustum_matches_canonical_perspective(self):
+        """Full [0, 0, 1, 1] sub-frustum must reduce to zero-offset canonical UE5 Reverse-Z perspective."""
+        sx, sy, ox, oy = _subfrustum_params(55.0, 1920, 1080, 0.0, 0.0, 1.0, 1.0)
+        expected_sx = 1.0 / math.tan(math.radians(27.5))
+        expected_sy = expected_sx * (1920.0 / 1080.0)
+        self.assertTrue(math.isclose(sx, expected_sx, rel_tol=1e-9))
+        self.assertTrue(math.isclose(sy, expected_sy, rel_tol=1e-9))
+        self.assertTrue(math.isclose(ox, 0.0, abs_tol=1e-12))
+        self.assertTrue(math.isclose(oy, 0.0, abs_tol=1e-12))
+
+    def test_ue5_asymmetric_subfrustum_maps_roi_corners_to_ndc(self):
+        """Asymmetric sub-frustum [u0, v0, u1, v1] must map ROI corners to exact NDC [-1, +1]."""
+        fov, w, h = 55.0, 1920, 1080
+        u0, v0, u1, v1 = 0.25, 0.30, 0.50, 0.65
+        sx, sy, ox, oy = _subfrustum_params(fov, w, h, u0, v0, u1, v1)
+        half_w = math.tan(math.radians(fov * 0.5))
+        half_h = half_w * (float(h) / float(w))
+
+        for u, expected_ndc_x in ((u0, -1.0), (u1, 1.0)):
+            x_over_z = (2.0 * u - 1.0) * half_w
+            ndc_x = x_over_z * sx + ox
+            self.assertTrue(math.isclose(ndc_x, expected_ndc_x, abs_tol=1e-9))
+
+        for v, expected_ndc_y in ((v0, -1.0), (v1, 1.0)):
+            y_over_z = (2.0 * v - 1.0) * half_h
+            ndc_y = y_over_z * sy + oy
+            self.assertTrue(math.isclose(ndc_y, expected_ndc_y, abs_tol=1e-9))
+
+    def test_ue5_audited_manifest_invariants(self):
+        """Verify the committed UE 5.9 audited benchmark manifest passes all quality and P0 gates."""
+        manifest_path = os.path.join(ROOT, "benchmark_suite", "v5_ue5_audited_results", "ue5_audit_results.json")
+        if not os.path.isfile(manifest_path):
+            self.skipTest("UE 5.9 audited manifest not generated on this machine.")
+        with open(manifest_path) as f:
+            m = json.load(f)
+
+        self.assertTrue(m["p0_probes_passed"])
+        self.assertGreaterEqual(m["ue_strict_roi_speedup_vs_persist"], 2.5)
+        self.assertGreaterEqual(m["ue_strict_roi_speedup_vs_cold_cli"], 500.0)
+        self.assertGreaterEqual(m["ue_strict_roi_regional_quality"]["psnr_db"], 50.0)
+        self.assertGreaterEqual(m["ue_strict_roi_regional_quality"]["ssim"], 0.999)
+        self.assertGreaterEqual(m["ue_strict_roi_regional_quality"]["regions"]["seam_band_16px"]["psnr_db"], 40.0)
+        self.assertGreaterEqual(m["ue_4k_uhd"]["speedup_vs_persist"], 5.0)
+        self.assertGreaterEqual(m["ue_4k_uhd"]["regional_quality"]["psnr_db"], 50.0)
+        self.assertGreaterEqual(m["ue_video_24f_1080p"]["speedup_vs_persist"], 4.0)
+        self.assertGreaterEqual(m["ue_video_24f_1080p"]["mean_psnr_db"], 50.0)
+        self.assertGreaterEqual(m["ue_video_24f_1080p"]["mean_ssim"], 0.999)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -32,18 +32,48 @@ class AgentRenderClient:
         port: int = 9912,
         out_dir: str = "./agentrender_outputs",
         blender_bin: str = "/Applications/Blender.app/Contents/MacOS/Blender",
-        startup_timeout: float = 35.0,
+        ue_editor_bin: str = "/Users/Shared/Epic Games/UE_5.9/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor",
+        ue_map: Optional[str] = None,
+        startup_timeout: float = 60.0,
         auto_compact: bool = True,
     ) -> Tuple["AgentRenderClient", Optional[subprocess.Popen]]:
-        """Connect to an active daemon or spawn a headless Apple Metal GPU daemon for any 3D file."""
+        """Connect to an active daemon or spawn a persistent headless Metal GPU daemon (Blender OR Unreal Engine 5.x)."""
         cli = cls(port=port)
         try:
             if cli.ping().get("ok"):
-                if scene_path:
+                if scene_path and not scene_path.lower().endswith(".uproject"):
                     cli.load_scene(scene_path, auto_compact=auto_compact)
                 return cli, None
         except Exception:
             pass
+
+        if scene_path and scene_path.lower().endswith(".uproject"):
+            ue_daemon_script = os.path.join(os.path.dirname(__file__), "backends", "ue_daemon.py")
+            cmd = [ue_editor_bin, os.path.abspath(scene_path)]
+            if ue_map:
+                cmd.append(ue_map)
+            cmd.extend([
+                f"-ExecCmds=py {ue_daemon_script}",
+                "-RenderOffScreen",
+                "-unattended",
+                "-nopause",
+                "-nosplash",
+                "-nosound",
+            ])
+            env = os.environ.copy()
+            env["AR_UE_HOST"] = "127.0.0.1"
+            env["AR_UE_PORT"] = str(port)
+            env["AR_UE_OUT_DIR"] = os.path.abspath(out_dir)
+            proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            t0 = time.time()
+            while time.time() - t0 < startup_timeout:
+                try:
+                    if cli.ping().get("ok"):
+                        return cli, proc
+                except Exception:
+                    time.sleep(0.4)
+            proc.kill()
+            raise RuntimeError("Timed out spawning AgentRender Unreal Engine 5 GPU daemon.")
 
         daemon_script = os.path.join(os.path.dirname(__file__), "backends", "blender_daemon.py")
         cmd = [blender_bin, "-b"]

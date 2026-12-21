@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentrender"
-version = "4.0.0"
+version = "5.0.0"
 description = "AgentRender: Universal AI-Native 3D Rendering Acceleration Engine"
 readme = "README.md"
 license = {text = "MIT"}

@@ -188,15 +188,32 @@ agentrender api --port 8090 --daemon-port 9912
 | `V1_StaticCam_RoundTrip_StressLab` | 48.55s / 69.20s | **23.26s** (`video_temporal_roi`) | **2.09×** *(vs Cold 2.97×)* | **37.06 dB** (`0.9889`) | **12.46s** (`video_temporal_roi`) | **3.90×** *(vs Cold 5.56×)* | 34.46 dB (`0.9678`) |
 | `V2_MovingCam_Dolly_StressLab` | 47.89s / 68.60s | 50.92s (`video_opt`) | 0.94× *(vs Cold 1.35×)* | **42.31 dB** (`0.9932`) | **15.38s** (`video_hybrid_metal`) | **3.11×** *(vs Cold 4.46×)* | 33.87 dB (`0.9569`) |
 
+### 5. Unreal Engine 5.9 常驻离屏 Metal GPU 加速后端（`v0.5.0-ue`，Apple M5）
+
+以下全部 UE 5.9 实测数据均直接来自 [`benchmark_suite/v5_ue5_audited_results/ue5_audit_results.json`](benchmark_suite/v5_ue5_audited_results/ue5_audit_results.json)（`/Game/RelicShrine/RelicShrineMap`，130 个 Actor），基于 **UE 5.9 常驻离屏 Metal GPU 守护进程**（`agentrender/backends/ue_daemon.py`）、**零 NumPy 纯 `ctypes` Apple Metal 3.1 原生桥接**、**经 78.94 dB 验证的 Reverse-Z 非对称子视锥体局部裁剪（Sub-Frustum Dirty-ROI）** 以及 **`t.MaxFPS 300` 低延迟离屏 Slate 调度**（全部 3 项实时 P0 探针通过）：
+
+| UE 5.9 评测任务 | `UE_M0_PersistGPU` / `UE_M0_ColdCLI` | `AgentRender-UE5` | **加速比 (`vs Persist` / `vs Cold`)** | **整图 PSNR / 16px 接缝 PSNR (11×11 SSIM)** |
+| :--- | ---: | ---: | :---: | :--- |
+| **1080p `Strict` 子视锥体 ROI** (`1920×1080`) | 95.26 ms / 26,872.8 ms | **25.79 ms** *(256×256 RT)* | **3.69×** / **1,042.0×** | **53.21 dB** / **42.83 dB** (`0.9998`) |
+| **4K UHD `Strict` 子视锥体 ROI** (`3840×2160`) | 315.23 ms / 26,872.8 ms | **52.04 ms** *(512×512 RT)* | **6.06×** / **516.4×** | **55.77 dB** / **42.29 dB** (`0.9999`) |
+| **1080p 24 帧视频 `TemporalROI`** (`render_video`) | 2,824.8 ms (`8.5 FPS`) / 644.9s | **554.0 ms (`43.32 FPS`)** | **5.10×** / **1,164.0×** | **均值 56.38 dB** / 最低 `53.08 dB` (`0.9999`) |
+| **1080p `Fast` 72% Nyquist + Metal CAS** | 95.26 ms / 26,872.8 ms | **71.04 ms** | **1.34×** / **378.3×** | **43.49 dB** (`0.9957`) |
+| **1080p 构图预览** (`480×270 → 1080p Metal`) | 95.26 ms / 26,872.8 ms | **32.71 ms** | **2.91×** / **821.5×** | *(预览档)* |
+| **11 步真实 UE5 AI Agent 完整工作流** (`1080p`) | 2.19s / 295.6s | **0.46s** | **4.80×** / **13.7×** *(含冷启动)* | **99.99 dB** (`1.0000`) |
+
+![Unreal Engine 5.9 1080p Strict Sub-Frustum ROI 对比图](comparison_gallery/v5_compare_UE5_RelicShrine_1080p_StrictROI.png)
+
+> 使用完全相同的 SDK 与 CLI 驱动 UE 5.9：`agentrender serve --scene path/to/Project.uproject --ue-map /Game/Path/Map --port 9922`（或 `AgentRenderClient.connect_or_spawn("Project.uproject", ue_map="/Game/...")`）。
+
 ---
 
 ## 适用范围、诚实边界与路线图
 
-- **当前版本定位（`v0.4-preview`）**：面向**受信单用户本地预览与 AI 场景迭代**的 Blender 4.x 加速引擎（Apple Silicon Metal 3.1 原生加速，Linux/Windows 自动 NumPy 回退）。单个守护进程维护一个共享 3D 工作区；多用户隔离需为每个用户独立启动不同 `--port` 与 `--out` 的进程。
-- **ROI 物理边界**：`cycles_roi` 在脏包围盒与投影阴影锥之外复用已缓存全帧；框外镜面反射或全局间接光剧变会在执行全帧 `FINAL_RENDER` 时完整更新。
-- **Unreal Engine 5.8 / 5.9**：当前 `agentrender/backends/ue_adapter.py` 仅提供 AI Draft/Final INI 配置与无头启动封装，暂未宣称 UE 帧时间加速。
-- **后续路线图（`v0.5+`）**：
-  - [ ] Unreal Engine 5.9 常驻无头加速后端 + `FSceneViewExtension` ViewRect 局部裁剪与 Metal 零拷贝插件
+- **当前版本定位（`v0.5.0-ue`）**：面向**受信单用户本地预览与 AI 场景迭代**的 **Blender 4.x** 与 **Unreal Engine 5.9** 双引擎加速框架（Apple Silicon Metal 3.1 原生加速，Linux/Windows 自动 NumPy 回退）。单个守护进程维护一个共享 3D 工作区；多用户隔离需为每个用户独立启动不同 `--port` 与 `--out` 的进程。
+- **ROI 物理边界**：`cycles_roi` / `ue_roi` 在脏包围盒与投影阴影锥之外复用已缓存全帧；框外镜面反射或全局间接光剧变会在执行全帧 `FINAL_RENDER` 时完整更新。
+- **后续路线图（`v0.6+`）**：
+  - [x] **Unreal Engine 5.9 常驻离屏 Metal GPU 守护进程 + Reverse-Z 非对称子视锥体局部裁剪 + 43.3 FPS 时序 ROI 视频** *（已在 `v0.5.0-ue` 发布！）*
+  - [ ] UE 5.9 C++ `FSceneViewExtension` 零拷贝 GPU 回读插件（彻底消除剩余 ~15 ms PNG 导出开销）
   - [ ] NVIDIA CUDA / OptiX 原生 C++ 硬件光追与合成后端（覆盖 Linux / Windows 显卡生态）
   - [ ] 多租户 Worker 隔离池与真实大模型端到端 3D 任务成功率评测套件
 

@@ -16,6 +16,7 @@ venv/
 
 # Runtime Outputs & Scratch
 agentrender_outputs/
+agentrender_ue_outputs/
 _archive_early_prototypes/
 
 # Large Benchmark Media Caches (JSON/MD reports remain tracked!)
@@ -24,6 +25,9 @@ benchmark_suite/hd_results/
 benchmark_suite/video_results/
 benchmark_suite/closed_loop_results/
 benchmark_suite/v4_audited_results/part_*/
+benchmark_suite/v5_ue5_audited_results/*.png
+benchmark_suite/v5_ue5_audited_results/*.py
+benchmark_suite/v5_ue5_audited_results/ue_vid_*/
 blind_eval_zero_context/out_*/
 blind_eval_zero_context/outputs_*/
 
@@ -37,3 +41,4 @@ benchmark_suite/scenes/S5_Mega_CathedralForest.blend
 !comparison_gallery/promo_demo.mp4
 !benchmark_suite/v4_audited_results/v4_audit_results.json
 !benchmark_suite/v4_audited_results/v4_audit_report.md
+!benchmark_suite/v5_ue5_audited_results/ue5_audit_results.json

@@ -37,6 +37,26 @@ def cmd_harness_config(args):
 
 def cmd_serve(args):
     scene_path = args.scene or args.blend
+    if scene_path and scene_path.lower().endswith(".uproject"):
+        ue_script = os.path.join(os.path.dirname(__file__), "backends", "ue_daemon.py")
+        cmd = [args.ue_editor, os.path.abspath(scene_path)]
+        if args.ue_map:
+            cmd.append(args.ue_map)
+        cmd.extend([
+            f"-ExecCmds=py {ue_script}",
+            "-RenderOffScreen",
+            "-unattended",
+            "-nopause",
+            "-nosplash",
+            "-nosound",
+        ])
+        env = os.environ.copy()
+        env["AR_UE_HOST"] = args.host
+        env["AR_UE_PORT"] = str(args.port)
+        env["AR_UE_OUT_DIR"] = os.path.abspath(args.out)
+        print("Launching AgentRender UE5 Persistent Offscreen GPU Daemon:", " ".join(cmd))
+        sys.exit(subprocess.call(cmd, env=env))
+
     daemon_script = os.path.join(os.path.dirname(__file__), "backends", "blender_daemon.py")
     cmd = [args.blender, "-b"]
     if scene_path and scene_path.lower().endswith(".blend"):
@@ -58,10 +78,12 @@ def main():
     p = argparse.ArgumentParser(prog="agentrender", description="Universal AI-Native Multi-Tier & Metal GPU 3D Rendering Engine")
     sub = p.add_subparsers(dest="command", required=True)
 
-    ps = sub.add_parser("serve", help="Start persistent headless GPU daemon on any 3D scene (.blend/.glb/.usd/.fbx/.obj/...)")
-    ps.add_argument("--scene", help="Path to 3D scene/asset (.blend, .glb, .gltf, .usd, .usdz, .fbx, .obj, .ply, .stl)")
+    ps = sub.add_parser("serve", help="Start persistent headless GPU daemon on any 3D scene (.blend/.uproject/.glb/.usd/.fbx/.obj/...)")
+    ps.add_argument("--scene", help="Path to 3D scene/project (.blend, .uproject, .glb, .gltf, .usd, .usdz, .fbx, .obj, .ply, .stl)")
     ps.add_argument("--blend", help="Alias for --scene (.blend)")
     ps.add_argument("--blender", default="/Applications/Blender.app/Contents/MacOS/Blender", help="Blender executable")
+    ps.add_argument("--ue-editor", default="/Users/Shared/Epic Games/UE_5.9/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor", help="UnrealEditor executable")
+    ps.add_argument("--ue-map", default=None, help="UE5 map asset path (e.g. /Game/RelicShrine/RelicShrineMap)")
     ps.add_argument("--host", default="127.0.0.1")
     ps.add_argument("--port", type=int, default=9912)
     ps.add_argument("--out", default="./agentrender_outputs")
