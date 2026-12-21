@@ -27,7 +27,7 @@
 
 <p align="center">
   <a href="comparison_gallery/promo_demo.mp4">
-    <img src="assets/promo_poster.png" alt="Watch AgentRender v5.2 Dual-Engine Promo Video (22s 1080p30 H.264)" width="100%" />
+    <img src="assets/promo_preview.webp" alt="AgentRender v5.2 Dual-Engine Promo Preview (Auto-Playing Animated WebP — Click for Full 1080p30 MP4)" width="100%" />
   </a>
 </p>
 

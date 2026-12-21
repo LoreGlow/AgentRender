@@ -27,7 +27,7 @@
 
 <p align="center">
   <a href="comparison_gallery/promo_demo.mp4">
-    <img src="assets/promo_poster.png" alt="点击观看 AgentRender v5.2 双引擎宣传视频（22秒 1080p30 H.264）" width="100%" />
+    <img src="assets/promo_preview.webp" alt="AgentRender v5.2 双引擎宣传动图（自动循环播放，点击观看 1080p30 原片）" width="100%" />
   </a>
 </p>
 
