@@ -419,7 +419,7 @@
   <div class="container nav-inner">
     <a class="brand" href="#">
       <img src="media/agentrender_logo.png" alt="AgentRender Logo" />
-      <span>AgentRender <span style="color:var(--emerald);font-size:0.82rem;">v5.2</span></span>
+      <span>AgentRender <span style="color:var(--emerald);font-size:0.82rem;">v5.3</span></span>
     </a>
     <div class="nav-links">
       <a href="#showcase" data-en="Interactive Demo" data-zh="交互对比">Interactive Demo</a>
@@ -476,12 +476,12 @@
         <div class="kpi-label" data-en="Blender 1080p 64spp Strict ROI (61.3 dB)" data-zh="Blender 1080p 满预算 ROI (61.3 dB)">Blender 1080p 64spp Strict ROI (61.3 dB)</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-val">6.08×</div>
-        <div class="kpi-label" data-en="UE 5.9 1080p Video vs Persistent GPU" data-zh="UE 5.9 1080p 视频提速 (vs 常驻 GPU)">UE 5.9 1080p Video vs Persistent GPU</div>
+        <div class="kpi-val">13.2–20.8×</div>
+        <div class="kpi-label" data-en="UE 5.9 4K HWRT Lumen Pool-ROI (SHM)" data-zh="UE 5.9 4K 硬件光追池 ROI (SHM)">UE 5.9 4K HWRT Lumen Pool-ROI (SHM)</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-val">4.17×</div>
-        <div class="kpi-label" data-en="UE 5.9 16-View Atlas (Same Pixels & Tier 0)" data-zh="UE 5.9 16 机位图集 (同像素同档位)">UE 5.9 16-View Atlas (Same Pixels & Tier 0)</div>
+        <div class="kpi-val">10.8×</div>
+        <div class="kpi-label" data-en="UE 5.9 1080p HWRT Lumen (46.1 dB)" data-zh="UE 5.9 1080p 硬件光追 (46.1 dB)">UE 5.9 1080p HWRT Lumen (46.1 dB)</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-val">2.34×</div>
@@ -611,7 +611,7 @@
     </p>
 
     <div class="tabs" id="benchTabs">
-      <button class="tab-btn active" data-bench="ue5">Unreal Engine 5.9 (v5.2.0 Post-Audit)</button>
+      <button class="tab-btn active" data-bench="ue5">Unreal Engine 5.9 (v5.3 HWRT + Post-Audit)</button>
       <button class="tab-btn" data-bench="blender">Blender 4.5 Cycles (v4.0 Audited)</button>
     </div>
 
@@ -666,8 +666,22 @@
             <td>UE_S3_OutdoorSunset 24f Video</td>
             <td>4.12 FPS</td>
             <td><strong>25.04 FPS</strong></td>
-            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:100%"></div></div><strong>6.08×</strong></div></td>
+            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:45%"></div></div><strong>6.08×</strong></div></td>
             <td>Stale 20.6 dB → <strong>36.9 dB</strong> Mean</td>
+          </tr>
+          <tr>
+            <td><strong>v5.3 HWRT Lumen 1080p Pool-ROI (SHM / PNG)</strong></td>
+            <td>268.6 ms</td>
+            <td><strong>24.8 ms</strong> / 37.4 ms</td>
+            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:72%"></div></div><strong>10.82×</strong> (7.18× PNG)</div></td>
+            <td>89,703 px changed · <strong>46.06 dB</strong> (SSIM 0.9987)</td>
+          </tr>
+          <tr>
+            <td><strong>v5.3 HWRT Lumen 4K UHD Pool-ROI (SHM / PNG)</strong></td>
+            <td>546.6–1086.2 ms</td>
+            <td><strong>41.3–52.3 ms</strong> / 88.4–125 ms</td>
+            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:100%"></div></div><strong>13.2–20.8×</strong> (6.2–8.7× PNG)</div></td>
+            <td><strong>SSIM 0.9959</strong> · 16px-Seam <strong>42.92 dB</strong></td>
           </tr>
         </tbody>
       </table>
@@ -759,7 +773,7 @@ finally:
 
 <footer>
   <div class="container">
-    <p><strong>AgentRender v5.2.0</strong> — MIT License · 14/14 Tests Passing · Independently Audited</p>
+    <p><strong>AgentRender v5.3.0</strong> — MIT License · 15/15 Tests Passing · Independently Audited</p>
     <p style="margin-top:8px;">
       <a href="https://github.com/LoreGlow/AgentRender" target="_blank" rel="noopener">GitHub Repository</a> ·
       <a href="https://github.com/LoreGlow/AgentRender/blob/main/README_CN.md" target="_blank" rel="noopener">简体中文文档</a> ·

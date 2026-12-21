@@ -1077,46 +1077,7 @@ def get_world_bbox(obj) -> dict:
     }
 
 
-def project_single_object_roi(scene, name: str, pad: float = 0.04, include_shadow_cone: bool = True):
-    cam = scene.camera
-    o = bpy.data.objects.get(name)
-    if not o or not cam:
-        return None
-    if o.type == 'LIGHT':
-        pts = [o.matrix_world.translation + Vector((dx, dy, dz))
-               for dx in (-0.9, 0.9) for dy in (-0.9, 0.9) for dz in (-0.9, 0.9)]
-    else:
-        pts = [o.matrix_world @ Vector(c) for c in o.bound_box]
-        # Shadow-Cone Footprint Expansion: project primary key/sun light shadow cast onto local support plane
-        if include_shadow_cone and len(pts) == 8:
-            z_min = min(p.z for p in pts)
-            z_max = max(p.z for p in pts)
-            obj_h = max(0.05, z_max - z_min)
-            key_lights = sorted(
-                (l for l in scene.objects if l.type == 'LIGHT' and not l.hide_render and l.data.energy > 0),
-                key=lambda l: float(l.data.energy),
-                reverse=True,
-            )[:2]
-            shadow_pts = []
-            for lo in key_lights:
-                if lo.data.type == 'SUN':
-                    ldir = (lo.matrix_world.to_3x3().normalized() @ Vector((0.0, 0.0, -1.0))).normalized()
-                else:
-                    center = sum(pts, Vector((0.0, 0.0, 0.0))) * (1.0 / len(pts))
-                    ldir = (center - lo.matrix_world.translation)
-                    if ldir.length < 1e-4:
-                        continue
-                    ldir.normalize()
-                if ldir.z < -0.18:
-                    # Intersect ray p + t * ldir with local ground/pedestal z = z_min, clamped to 1.6 * obj_h
-                    max_reach = obj_h * 1.6
-                    for p in pts:
-                        if p.z > z_min + 1e-3:
-                            t = (z_min - p.z) / ldir.z
-                            if 0.0 < t <= max_reach:
-                                shadow_pts.append(p + ldir * t)
-            pts.extend(shadow_pts)
-
+def _project_pts_to_box(scene, cam, pts, pad: float):
     u_min, v_min, u_max, v_max = 1.0, 1.0, 0.0, 0.0
     found = False
     for p in pts:
@@ -1134,6 +1095,74 @@ def project_single_object_roi(scene, name: str, pad: float = 0.04, include_shado
     if u_max <= u_min + 0.015 or v_max <= v_min + 0.015:
         return None
     return (round(u_min, 5), round(v_min, 5), round(u_max, 5), round(v_max, 5))
+
+
+def project_single_object_roi_tiles(scene, obj_name: str, pad: float = 0.038, include_shadow_cone: bool = True):
+    """Returns 1-2 compact disjoint screen ROIs ([actor] or [actor, shadow]) to prevent diagonal shadow AABB bloat."""
+    obj = bpy.data.objects.get(obj_name)
+    cam = scene.camera
+    if not obj or not cam:
+        return []
+    if obj.type == 'LIGHT':
+        actor_pts = [obj.matrix_world.translation + Vector((dx, dy, dz))
+                     for dx in (-0.9, 0.9) for dy in (-0.9, 0.9) for dz in (-0.9, 0.9)]
+        b = _project_pts_to_box(scene, cam, actor_pts, pad)
+        return [b] if b else []
+    actor_pts = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+    shadow_pts = []
+    if include_shadow_cone and actor_pts:
+        z_min = min(p.z for p in actor_pts)
+        z_max = max(p.z for p in actor_pts)
+        obj_h = max(0.15, z_max - z_min)
+        key_lights = [
+            o for o in scene.objects
+            if o.type == 'LIGHT' and not o.hide_render and o.data.type in ('SUN', 'POINT', 'SPOT', 'AREA')
+        ]
+        if key_lights:
+            for lo in key_lights:
+                if lo.data.type == 'SUN':
+                    ldir = (lo.matrix_world.to_3x3().normalized() @ Vector((0.0, 0.0, -1.0))).normalized()
+                else:
+                    center = sum(actor_pts, Vector((0.0, 0.0, 0.0))) * (1.0 / len(actor_pts))
+                    ldir = (center - lo.matrix_world.translation)
+                    if ldir.length < 1e-4:
+                        continue
+                    ldir.normalize()
+                if ldir.z < -0.18:
+                    max_reach = obj_h * 1.6
+                    for p in actor_pts:
+                        if p.z > z_min + 1e-3:
+                            t = (z_min - p.z) / ldir.z
+                            if 0.0 < t <= max_reach:
+                                shadow_pts.append(p + ldir * t)
+
+    a_box = _project_pts_to_box(scene, cam, actor_pts, pad)
+    s_box = _project_pts_to_box(scene, cam, shadow_pts, pad * 0.8) if shadow_pts else None
+    if a_box and s_box:
+        u_box = (min(a_box[0], s_box[0]), min(a_box[1], s_box[1]), max(a_box[2], s_box[2]), max(a_box[3], s_box[3]))
+        a_area = (a_box[2] - a_box[0]) * (a_box[3] - a_box[1])
+        s_area = (s_box[2] - s_box[0]) * (s_box[3] - s_box[1])
+        u_area = (u_box[2] - u_box[0]) * (u_box[3] - u_box[1])
+        if (a_area + s_area) < 0.72 * u_area:
+            return [a_box, s_box]
+        return [u_box]
+    if a_box:
+        return [a_box]
+    return [s_box] if s_box else []
+
+
+def project_single_object_roi(scene, obj_name: str, pad: float = 0.038, include_shadow_cone: bool = True):
+    tiles = project_single_object_roi_tiles(scene, obj_name, pad=pad, include_shadow_cone=include_shadow_cone)
+    if not tiles:
+        return None
+    if len(tiles) == 1:
+        return tiles[0]
+    return (
+        min(t[0] for t in tiles),
+        min(t[1] for t in tiles),
+        max(t[2] for t in tiles),
+        max(t[3] for t in tiles),
+    )
 
 
 def quantize_roi_for_buffer_reuse(roi: tuple, w: int, h: int, bucket_px: int = 64, use_hysteresis: bool = True) -> tuple:
@@ -1172,12 +1201,14 @@ def quantize_roi_for_buffer_reuse(roi: tuple, w: int, h: int, bucket_px: int = 6
 def project_objects_to_rois(scene, obj_names, w: int, h: int, pad: float = 0.038, pre_rois=None, quantize: bool = True):
     boxes = []
     for n in obj_names:
-        cur = project_single_object_roi(scene, n, pad=pad, include_shadow_cone=True)
+        cur_tiles = project_single_object_roi_tiles(scene, n, pad=pad, include_shadow_cone=True)
         pre = (pre_rois or {}).get(n)
-        if cur and pre:
-            boxes.append((min(cur[0], pre[0]), min(cur[1], pre[1]), max(cur[2], pre[2]), max(cur[3], pre[3])))
-        elif cur:
-            boxes.append(cur)
+        if cur_tiles and pre:
+            boxes.append((min(cur_tiles[0][0], pre[0]), min(cur_tiles[0][1], pre[1]), max(cur_tiles[0][2], pre[2]), max(cur_tiles[0][3], pre[3])))
+            if len(cur_tiles) > 1:
+                boxes.append(cur_tiles[1])
+        elif cur_tiles:
+            boxes.extend(cur_tiles)
         elif pre:
             boxes.append(pre)
     if not boxes:
@@ -1193,7 +1224,7 @@ def project_objects_to_rois(scene, obj_names, w: int, h: int, pad: float = 0.038
         return [quantize_roi_for_buffer_reuse(u_box, w, h) if quantize else u_box]
     u_area = (u_box[2] - u_box[0]) * (u_box[3] - u_box[1])
     sum_area = sum((b[2] - b[0]) * (b[3] - b[1]) for b in boxes)
-    if sum_area < 0.60 * u_area:
+    if sum_area < 0.72 * u_area:
         return [quantize_roi_for_buffer_reuse(b, w, h, use_hysteresis=False) if quantize else b for b in boxes]
     return [quantize_roi_for_buffer_reuse(u_box, w, h) if quantize else u_box]
 

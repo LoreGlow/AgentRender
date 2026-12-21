@@ -15,7 +15,7 @@
 [![Apple Metal 3.1 RT](https://img.shields.io/badge/Apple%20Silicon-Metal%203.1%20HW%20RT-000000.svg)](agentrender/native/kernels.metal)
 [![Protocols](https://img.shields.io/badge/Protocols-MCP%20%7C%20REST%20%7C%20OpenAI%20%7C%20Claude%20%7C%20Gemini-10B981.svg)](agentrender/harnesses.py)
 
-*Accelerate autonomous 3D authoring loops across **Blender 4.5** & **Unreal Engine 5.9** on consumer hardware — **12.9 ms** native Metal hardware ray-traced framing previews (`78.6×`), **3.4× – 21.7×** Blender 1080p full-budget local edits (`0.81s` at `61.3 dB`), and **2.28× – 6.08×** post-audit verified UE 5.9 matched full-frame, 16-view multi-view (`4.17×` same pixels), and 1080p video (`5.21×` at `47.9 dB`) against matched persistent-GPU baselines.*
+*Accelerate autonomous 3D authoring loops across **Blender 4.5** & **Unreal Engine 5.9** on consumer hardware — **12.9 ms** native Metal hardware ray-traced framing previews (`78.6×`), **3.4× – 21.7×** Blender 1080p full-budget local edits (`0.81s` at `61.3 dB`), and **UE 5.9** matched full-frame (`2.28×–2.34×`, bit-exact), 16-view multi-view (`4.17×`), 1080p video (`5.21×–6.08×` at `47.9 dB`), and **Apple M5 Hardware Ray-Traced Lumen Pool-ROI (`10.82×` @ 1080p SHM `46.06 dB`, `13.24×–20.76×` @ 4K UHD SHM `SSIM 0.9959`)** against matched persistent-GPU baselines.*
 
 [Quickstart](#-60-second-quickstart) • [Visual Comparisons](#-visual-fidelity-side-by-side-with-6-diff-heatmaps) • [Benchmarks](#-audited-benchmarks-apple-m5--16-gb) • [AI Harness Integration](#-ai-harness-integration) • [Audit & Limitations](#-scope-honest-limitations--roadmap) • [Citation](#-citation)
 
@@ -213,7 +213,12 @@ All UE 5.9 metrics below are reproduced verbatim from [`benchmark_suite/v5_ue5_a
 | **`UE_S4_MegaStressCity`** *(461 actors)* | 65,221 px | 21.56 dB | **91.5 ms** (**2.43×**, `0/3` promoted) | **99.99 dB** / **1.0000** | **23.2 FPS** (**4.75×**, 24f) | 21.5 → **97.6 / 42.5 dB** |
 | **`UE_S5_PhotorealStudio`** | 165,871 px | 20.65 dB | **106.1 ms** (**2.83×**, `0/3` promoted) | **99.99 dB** / **1.0000** | **15.9 FPS** (**5.21×**, 48f) | 18.4 → **47.9 / 46.3 dB** |
 
-![Unreal Engine 5.9 1080p Strict Sub-Frustum ROI vs M0_PersistGPU](comparison_gallery/v5_compare_UE5_RelicShrine_1080p_StrictROI.png)
+- **v5.3 Apple M5 Hardware Ray-Traced Lumen (`r.RayTracing=1, r.Lumen.HardwareRayTracing=1`) with Dedicated Persistent `SceneCapture2D` Pool** ([`ue5_hwrt_pathtracer_results.json`](benchmark_suite/v5_ue5_audited_results/ue5_hwrt_pathtracer_results.json), `UE_S3_OutdoorSunset`, `89,703` visible changed pixels, stale reuse `20.24 dB`):
+  - **1080p HWRT Lumen**: `M0_PersistGPU = 268.6 ms` → **`37.4 ms` PNG (`7.18×`)** / **`24.8 ms` SHM Zero-Copy (`10.82×`)** — **`PSNR 46.06 dB`**, **`11×11 SSIM 0.9987`**, **`16px-Seam 42.57 dB`**.
+  - **4K UHD (`3840×2160`) HWRT Lumen**: `M0_PersistGPU = 546.6–1086.2 ms` *(two independent runs)* → **`88.4–125.0 ms` PNG (`6.18×–8.69×`)** / **`41.3–52.3 ms` SHM Zero-Copy (`13.24×–20.76×`)** — **`SSIM 0.9959`**, **`16px-Seam 42.92 dB`**.
+
+![Unreal Engine 5.9 1080p HWRT Lumen Pool-ROI vs M0_PersistGPU](comparison_gallery/v5_compare_UE_S3_HWRT_Lumen_1080p.png)
+![Unreal Engine 5.9 4K UHD HWRT Lumen Pool-ROI vs M0_PersistGPU](comparison_gallery/v5_compare_UE_S3_HWRT_Lumen_4K.png)
 
 > Launch UE 5.9 via the exact same SDK & CLI: `agentrender serve --scene path/to/Project.uproject --ue-map /Game/Path/Map --port 9922` (or `AgentRenderClient.connect_or_spawn("Project.uproject", ue_map="/Game/...")`).
 

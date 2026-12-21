@@ -34,6 +34,7 @@ class AgentRenderClient:
         blender_bin: str = "/Applications/Blender.app/Contents/MacOS/Blender",
         ue_editor_bin: str = "/Users/Shared/Epic Games/UE_5.9/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor",
         ue_map: Optional[str] = None,
+        ue_hwrt: bool = False,
         startup_timeout: float = 60.0,
         auto_compact: bool = True,
     ) -> Tuple["AgentRenderClient", Optional[subprocess.Popen]]:
@@ -52,6 +53,8 @@ class AgentRenderClient:
             cmd = [ue_editor_bin, os.path.abspath(scene_path)]
             if ue_map:
                 cmd.append(ue_map)
+            if ue_hwrt:
+                cmd.append("-dpcvars=r.SkinCache.CompileShaders=1,r.RayTracing=1,r.PathTracing=1,r.Lumen.HardwareRayTracing=1")
             cmd.extend([
                 f"-ExecCmds=py {ue_daemon_script}",
                 "-RenderOffScreen",

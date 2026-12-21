@@ -105,6 +105,26 @@ class TestUE5Backend(unittest.TestCase):
         p4 = m["part4_matched_resolution_multiview_16cam"]
         self.assertGreaterEqual(p4["matched_tier0_speedup_same_pixels_same_tier"], 3.0)
 
+    def test_ue5_v53_hwrt_pool_manifest_invariants(self):
+        """Verify the v5.3 Apple M5 HWRT Lumen 1080p & 4K dedicated pool ROI manifest."""
+        v53_path = os.path.join(ROOT, "benchmark_suite", "v5_ue5_audited_results", "ue5_hwrt_pathtracer_results.json")
+        if not os.path.isfile(v53_path):
+            self.skipTest("UE 5.9 v5.3 HWRT pool manifest not generated on this machine.")
+        with open(v53_path) as f:
+            m = json.load(f)
+
+        p1080 = m["hwrt_lumen_1080p"]
+        self.assertGreaterEqual(p1080["visible_changed_px"], 50000)
+        self.assertLess(p1080["stale_reuse_psnr_db"], 25.0)
+        self.assertGreaterEqual(p1080["ar_psnr_db"], 40.0)
+        self.assertGreaterEqual(p1080["ar_ssim"], 0.995)
+        self.assertGreaterEqual(p1080["speedup_shm_vs_persist"], 10.0)
+
+        p4k = m["hwrt_lumen_4k"]
+        self.assertGreaterEqual(p4k["ar_ssim"], 0.995)
+        self.assertGreaterEqual(p4k["speedup_shm_vs_persist"], 10.0)
+        self.assertGreaterEqual(p4k["speedup_png_vs_persist"], 5.0)
+
 
 if __name__ == "__main__":
     unittest.main()

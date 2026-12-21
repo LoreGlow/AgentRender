@@ -1,0 +1,50 @@
+{
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "map": "/Game/AgentRenderBench/UE_S3_OutdoorSunset",
+  "hwrt_lumen_1080p": {
+    "m0_persist_ms": 268.6,
+    "ar_strict_roi_png_ms": 37.42,
+    "ar_strict_roi_shm_ms": 24.82,
+    "speedup_png_vs_persist": 7.18,
+    "speedup_shm_vs_persist": 10.82,
+    "png_runs_ms": [
+      50.65,
+      32.25,
+      37.42,
+      37.65
+    ],
+    "shm_runs_ms": [
+      56.41,
+      24.76,
+      24.82,
+      27.26
+    ],
+    "visible_changed_px": 89703,
+    "stale_reuse_psnr_db": 20.24,
+    "ar_psnr_db": 46.06,
+    "ar_ssim": 0.9987,
+    "sub_rt_res": "896x640"
+  },
+  "hwrt_lumen_4k": {
+    "m0_persist_ms": 1086.2,
+    "ar_strict_roi_png_ms": 125.0,
+    "ar_strict_roi_shm_ms": 52.31,
+    "speedup_png_vs_persist": 8.69,
+    "speedup_shm_vs_persist": 20.76,
+    "png_runs_ms": [
+      107.19,
+      125.0,
+      114.49,
+      174.6
+    ],
+    "shm_runs_ms": [
+      92.57,
+      52.31,
+      47.42,
+      57.1
+    ],
+    "ar_psnr_db": 35.6,
+    "ar_ssim": 0.9959,
+    "sub_rt_res": "1536x1152"
+  }
+}

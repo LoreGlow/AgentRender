@@ -14,6 +14,13 @@ class AGENTRENDERUE5_API UAgentRenderBPLibrary : public UBlueprintFunctionLibrar
 
 public:
     /**
+     * Disables UE Editor's background CPU throttling (`bThrottleCPUWhenNotForeground = false`)
+     * so `-RenderOffScreen` daemons do NOT inject 20-33ms idle sleeps between RPCs.
+     */
+    UFUNCTION(BlueprintCallable, Category = "AgentRender")
+    static void SetUnthrottledOffscreenMode();
+
+    /**
      * Configures UE5 SceneCaptureComponent2D FEngineShowFlags for AI-Native rendering:
      *   Tier 0 = Default unmodified human viewport (for fair M0_PersistGPU baseline)
      *   Tier 1 = Strict AI-Native (strips wasted MotionBlur/EyeAdaptation/LensFlares/DOF/Grain/Vignette/TAA jitter; 0 dB loss)
@@ -21,6 +28,12 @@ public:
      */
     UFUNCTION(BlueprintCallable, Category = "AgentRender")
     static void ConfigureAINativeShowFlags(USceneCaptureComponent2D* CaptureComp, int32 Tier);
+
+    /**
+     * Enables or disables UE 5.9 Hardware Path Tracing on a SceneCaptureComponent2D.
+     */
+    UFUNCTION(BlueprintCallable, Category = "AgentRender")
+    static void SetPathTracingMode(USceneCaptureComponent2D* CaptureComp, bool bEnablePathTracing);
 
     /**
      * Synchronous unified-memory RenderTarget2D readback directly into caller-allocated Straight-RGBA8 buffer.

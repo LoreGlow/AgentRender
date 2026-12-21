@@ -12,7 +12,8 @@ public class AgentRenderUE5 : ModuleRules
             "CoreUObject",
             "Engine",
             "RenderCore",
-            "RHI"
+            "RHI",
+            "UnrealEd"
         });
     }
 }

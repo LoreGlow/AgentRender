@@ -304,7 +304,8 @@ STATE = {
     "shutdown_requested": False,
     "scene_rev": 1,
     "cap_actor": None,
-    "rt_pool": {},           # (w, h) -> UTextureRenderTarget2D
+    "rt_pool": {},           # (w, h, slot) -> UTextureRenderTarget2D
+    "roi_cap_pool": {},      # (w, h, slot) -> dedicated persistent SceneCapture2D actor
     "fov_h_deg": 55.0,
     "cam_loc": (-520.0, 0.0, 220.0),
     "cam_rot": (-18.0, 0.0, 0.0),  # (pitch, yaw, roll) in degrees
@@ -360,6 +361,15 @@ def _set_show_flags_tier(comp, tier: int):
         unreal.AgentRenderBPLibrary.configure_ai_native_show_flags(comp, int(tier))
 
 
+def _set_path_tracing(comp, enabled: bool, pt_samples: int = 16):
+    if HAS_CPP_ZEROCOPY and hasattr(unreal.AgentRenderBPLibrary, "set_path_tracing_mode"):
+        unreal.AgentRenderBPLibrary.set_path_tracing_mode(comp, bool(enabled))
+    if enabled:
+        w = _get_world()
+        unreal.SystemLibrary.execute_console_command(w, f"r.PathTracing.SamplesPerPixel {int(pt_samples)}")
+        unreal.SystemLibrary.execute_console_command(w, "r.PathTracing.MaxBounces 4")
+
+
 def get_peak_rss_mb() -> float:
     ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     if sys.platform == "darwin":
@@ -409,9 +419,10 @@ def _ensure_capture_rig():
         return STATE["cap_actor"]
 
     sub = _get_actor_sub()
-    # Destroy any stale previous AgentRender capture actor
+    # Destroy any stale previous AgentRender capture actors
     for a in sub.get_all_level_actors():
-        if a.get_actor_label() == "_AR_UE_SceneCapture":
+        lbl = a.get_actor_label()
+        if lbl == "_AR_UE_SceneCapture" or lbl.startswith("_AR_UE_ROICap_"):
             sub.destroy_actor(a)
 
     # Check if level has an existing CineCamera / CameraActor
@@ -449,7 +460,7 @@ def _ensure_capture_rig():
     pp.vignette_intensity = 0.0
     comp.post_process_settings = pp
 
-    # Unlock offscreen Slate tick rate so TCP->main-thread dispatch latency drops from ~20ms to <3ms!
+    # Keep Slate responsive without saturating the Metal GPU with unused editor viewport frames
     try:
         w = _get_world()
         unreal.SystemLibrary.execute_console_command(w, "t.MaxFPS 300")
@@ -468,6 +479,57 @@ def _sync_camera_transform():
     cap.set_actor_location(unreal.Vector(*STATE["cam_loc"]), False, False)
     cap.set_actor_rotation(unreal.Rotator(pitch=STATE["cam_rot"][0], yaw=STATE["cam_rot"][1], roll=STATE["cam_rot"][2]), False)
     cap.capture_component2d.fov_angle = float(STATE["fov_h_deg"])
+
+
+def _get_or_create_roi_capture(sw: int, sh: int, slot: int = 0):
+    """Dedicated persistent SceneCapture2D per (sw, sh, slot) bucket.
+    Prevents UE5 from destroying & reallocating FSceneViewState / Lumen HWRT caches
+    when switching between 4K/1080p full-frame and compact ROI sub-frustums!"""
+    key = (int(sw), int(sh), int(slot))
+    cap = STATE["roi_cap_pool"].get(key)
+    if cap is None:
+        # Cap pool at 6 warm buckets to stay light on unified memory
+        if len(STATE["roi_cap_pool"]) >= 6:
+            old_key = next(iter(STATE["roi_cap_pool"]))
+            old_cap = STATE["roi_cap_pool"].pop(old_key)
+            try:
+                _get_actor_sub().destroy_actor(old_cap)
+            except Exception:
+                pass
+        sub = _get_actor_sub()
+        cap = sub.spawn_actor_from_class(
+            unreal.SceneCapture2D,
+            unreal.Vector(*STATE["cam_loc"]),
+            unreal.Rotator(pitch=STATE["cam_rot"][0], yaw=STATE["cam_rot"][1], roll=STATE["cam_rot"][2]),
+        )
+        cap.set_actor_label(f"_AR_UE_ROICap_{sw}x{sh}_{slot}")
+        comp = cap.capture_component2d
+        comp.capture_source = unreal.SceneCaptureSource.SCS_FINAL_TONE_CURVE_HDR
+        comp.capture_every_frame = False
+        comp.capture_on_movement = False
+        comp.always_persist_rendering_state = False
+        comp.use_custom_projection_matrix = True
+        comp.fov_angle = float(STATE["fov_h_deg"])
+        comp.post_process_blend_weight = 1.0
+        pp = comp.post_process_settings
+        pp.override_auto_exposure_min_brightness = True
+        pp.override_auto_exposure_max_brightness = True
+        pp.auto_exposure_min_brightness = 1.0
+        pp.auto_exposure_max_brightness = 1.0
+        pp.override_auto_exposure_bias = True
+        pp.auto_exposure_bias = -2.2
+        pp.override_bloom_intensity = True
+        pp.bloom_intensity = 0.20
+        pp.override_vignette_intensity = True
+        pp.vignette_intensity = 0.0
+        comp.post_process_settings = pp
+        comp.texture_target = _get_or_create_rt(sw, sh, slot=slot)
+        STATE["roi_cap_pool"][key] = cap
+
+    cap.set_actor_location(unreal.Vector(*STATE["cam_loc"]), False, False)
+    cap.set_actor_rotation(unreal.Rotator(pitch=STATE["cam_rot"][0], yaw=STATE["cam_rot"][1], roll=STATE["cam_rot"][2]), False)
+    cap.capture_component2d.fov_angle = float(STATE["fov_h_deg"])
+    return cap.capture_component2d
 
 
 def _camera_basis():
@@ -547,10 +609,12 @@ def _get_actor_bbox_dict(actor):
     }
 
 
-def _project_actor_roi(actor, w: int, h: int, pad: float = 0.05):
+def _project_actor_roi_tiles(actor, w: int, h: int, pad: float = 0.045):
+    """Returns 1-2 compact disjoint screen ROIs: [actor_roi] or [actor_roi, shadow_roi].
+    Prevents a distant light shadow from inflating a 4% actor ROI into a 65% full-screen AABB!"""
     orig, ext = actor.get_actor_bounds(False)
-    u_min, v_min, u_max, v_max = 1.0, 1.0, 0.0, 0.0
-    found = False
+    au0, av0, au1, av1 = 1.0, 1.0, 0.0, 0.0
+    a_found = False
     top_corners = []
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
@@ -560,11 +624,12 @@ def _project_actor_roi(actor, w: int, h: int, pad: float = 0.05):
                     top_corners.append(pt)
                 proj = _world_point_to_uvz(pt, w, h)
                 if proj is not None:
-                    u_min = min(u_min, proj[0]); u_max = max(u_max, proj[0])
-                    v_min = min(v_min, proj[1]); v_max = max(v_max, proj[1])
-                    found = True
+                    au0 = min(au0, proj[0]); au1 = max(au1, proj[0])
+                    av0 = min(av0, proj[1]); av1 = max(av1, proj[1])
+                    a_found = True
 
-    # Exact Light Shadow-Cone ROI expansion (DirectionalLight + PointLight + SpotLight via UE5 3D line-trace!)
+    su0, sv0, su1, sv1 = 1.0, 1.0, 0.0, 0.0
+    s_found = False
     world = _get_world()
     ground_z = min(0.0, orig.z - ext.z)
     ctr_pt = (float(orig.x), float(orig.y), float(orig.z))
@@ -582,9 +647,9 @@ def _project_actor_roi(actor, w: int, h: int, pad: float = 0.05):
                         sp = (tc[0] + fwd.x * t_hit, tc[1] + fwd.y * t_hit, ground_z)
                         proj = _world_point_to_uvz(sp, w, h)
                         if proj is not None:
-                            u_min = min(u_min, proj[0]); u_max = max(u_max, proj[0])
-                            v_min = min(v_min, proj[1]); v_max = max(v_max, proj[1])
-                            found = True
+                            su0 = min(su0, proj[0]); su1 = max(su1, proj[0])
+                            sv0 = min(sv0, proj[1]); sv1 = max(sv1, proj[1])
+                            s_found = True
         elif cname in ("PointLight", "SpotLight"):
             lc = a.get_component_by_class(unreal.PointLightComponent)
             if lc is None:
@@ -601,7 +666,7 @@ def _project_actor_roi(actor, w: int, h: int, pad: float = 0.05):
                 if rlen < 1.0:
                     continue
                 ux, uy, uz = rx / rlen, ry / rlen, rz / rlen
-                reach = min(rad - rlen, 520.0)
+                reach = min(rad - rlen, 420.0)
                 if reach <= 10.0:
                     continue
                 end_pt = unreal.Vector(sp_pt[0] + ux * reach, sp_pt[1] + uy * reach, sp_pt[2] + uz * reach)
@@ -617,24 +682,53 @@ def _project_actor_roi(actor, w: int, h: int, pad: float = 0.05):
                 )
                 if hit:
                     ht = hit.to_tuple()
-                    # HitResult tuple index 4 is impact_point (unreal.Vector)
                     hp = ht[4] if len(ht) > 4 else None
                     if hp is not None:
                         proj = _world_point_to_uvz((float(hp.x), float(hp.y), float(hp.z)), w, h)
                         if proj is not None:
-                            u_min = min(u_min, proj[0]); u_max = max(u_max, proj[0])
-                            v_min = min(v_min, proj[1]); v_max = max(v_max, proj[1])
-                            found = True
+                            su0 = min(su0, proj[0]); su1 = max(su1, proj[0])
+                            sv0 = min(sv0, proj[1]); sv1 = max(sv1, proj[1])
+                            s_found = True
 
-    if not found:
+    def _clamp_box(u0, v0, u1, v1):
+        u0 = max(0.0, u0 - pad); v0 = max(0.0, v0 - pad)
+        u1 = min(1.0, u1 + pad); v1 = min(1.0, v1 + pad)
+        if u1 <= u0 + 0.02 or v1 <= v0 + 0.02:
+            return None
+        return (round(u0, 5), round(v0, 5), round(u1, 5), round(v1, 5))
+
+    tiles = []
+    ab = _clamp_box(au0, av0, au1, av1) if a_found else None
+    sb = _clamp_box(su0, sv0, su1, sv1) if s_found else None
+    if ab and sb:
+        a_area = (ab[2] - ab[0]) * (ab[3] - ab[1])
+        s_area = (sb[2] - sb[0]) * (sb[3] - sb[1])
+        union = (min(ab[0], sb[0]), min(ab[1], sb[1]), max(ab[2], sb[2]), max(ab[3], sb[3]))
+        u_area = (union[2] - union[0]) * (union[3] - union[1])
+        # Keep disjoint if union wastes >25% empty background pixels!
+        if u_area > (a_area + s_area) * 1.25 and s_area <= 0.28:
+            tiles = [ab, sb]
+        else:
+            tiles = [union]
+    elif ab:
+        tiles = [ab]
+    elif sb:
+        tiles = [sb]
+    return tiles
+
+
+def _project_actor_roi(actor, w: int, h: int, pad: float = 0.05):
+    tiles = _project_actor_roi_tiles(actor, w, h, pad=pad)
+    if not tiles:
         return None
-    u_min = max(0.0, u_min - pad)
-    v_min = max(0.0, v_min - pad)
-    u_max = min(1.0, u_max + pad)
-    v_max = min(1.0, v_max + pad)
-    if u_max <= u_min + 0.02 or v_max <= v_min + 0.02:
-        return None
-    return (round(u_min, 5), round(v_min, 5), round(u_max, 5), round(v_max, 5))
+    if len(tiles) == 1:
+        return tiles[0]
+    return (
+        min(t[0] for t in tiles),
+        min(t[1] for t in tiles),
+        max(t[2] for t in tiles),
+        max(t[3] for t in tiles),
+    )
 
 
 def _quantize_roi(roi, w: int, h: int, bucket_px: int = 64):
@@ -819,7 +913,10 @@ def handle_request(req: dict) -> dict:
 
     if op == "inspect_scene":
         max_n = max(1, int(req.get("max_objects", 40)))
-        actors = [a for a in _get_actor_sub().get_all_level_actors() if a.get_actor_label() != "_AR_UE_SceneCapture"]
+        actors = [
+            a for a in _get_actor_sub().get_all_level_actors()
+            if a.get_actor_label() != "_AR_UE_SceneCapture" and not a.get_actor_label().startswith("_AR_UE_ROICap_")
+        ]
         items = []
         lights = []
         for a in actors:
@@ -1015,6 +1112,9 @@ def handle_request(req: dict) -> dict:
         h = int(req.get("h", 1080))
         fname = req.get("out", f"ue_{mode}.png")
         out_path = _safe_resolve_output_path(fname)
+        use_pt = bool(req.get("path_tracing", False))
+        pt_samples = int(req.get("pt_samples", 16))
+        _set_path_tracing(_ensure_capture_rig().capture_component2d, use_pt, pt_samples)
 
         if mode in ("workbench", "metal_rt", "ue_preview"):
             # Ultra-fast 480x270 Tier-2 Turbo preview upscaled via Metal Lanczos3 (~6-10 ms!)
@@ -1093,102 +1193,132 @@ def handle_request(req: dict) -> dict:
                     "ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 }
 
-            boxes = []
-            pad = float(req.get("pad", 0.055))
+            raw_tiles = []
+            pad = float(req.get("pad", 0.035))
+            bucket_px = 128 if w >= 1920 else 64
             for tn in targets:
                 ta = _find_actor_by_name(tn)
-                cur = _project_actor_roi(ta, w, h, pad=pad) if ta else None
+                cur_tiles = _project_actor_roi_tiles(ta, w, h, pad=pad) if ta else []
                 pre = STATE["dirty_pre_rois"].get(tn)
-                if cur and pre:
-                    boxes.append((min(cur[0], pre[0]), min(cur[1], pre[1]), max(cur[2], pre[2]), max(cur[3], pre[3])))
-                elif cur:
-                    boxes.append(cur)
+                if cur_tiles and pre:
+                    # Merge pre into actor tile (tile 0); keep disjoint shadow tile (tile 1) separate!
+                    t0_box = (
+                        min(cur_tiles[0][0], pre[0]),
+                        min(cur_tiles[0][1], pre[1]),
+                        max(cur_tiles[0][2], pre[2]),
+                        max(cur_tiles[0][3], pre[3]),
+                    )
+                    raw_tiles.append(t0_box)
+                    if len(cur_tiles) > 1:
+                        raw_tiles.append(cur_tiles[1])
+                elif cur_tiles:
+                    raw_tiles.extend(cur_tiles)
                 elif pre:
-                    boxes.append(pre)
+                    raw_tiles.append(pre)
 
-            if not boxes:
+            if not raw_tiles:
                 meta = _capture_full_frame(w, h, out_path, quality_mode=quality_mode, output_format=output_format)
                 return {"ok": True, "mode": "cycles_opt", "roi_promoted_to_full": True, "promotion_reason": "empty_roi_projection", "path": out_path, "res": f"{w}x{h}", **meta, "ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 
-            u_raw = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
-            roi, sw, sh = _quantize_roi(u_raw, w, h, bucket_px=64)
-            area_frac = round((roi[2] - roi[0]) * (roi[3] - roi[1]), 4)
-            if area_frac > float(req.get("max_roi_area", 0.48)):
-                meta = _capture_full_frame(w, h, out_path, quality_mode=quality_mode, output_format=output_format)
-                return {"ok": True, "mode": "cycles_opt", "roi_promoted_to_full": True, "promotion_reason": f"roi_area_exceeded({area_frac})", "area_fraction": area_frac, "path": out_path, "res": f"{w}x{h}", **meta, "ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+            # Quantize each disjoint tile to warm pool buckets; merge if overlapping heavily
+            q_tiles = []
+            for rb in raw_tiles[:3]:
+                q_roi, sw, sh = _quantize_roi(rb, w, h, bucket_px=bucket_px)
+                q_tiles.append((q_roi, sw, sh))
 
-            # Asymmetric Sub-Frustum Cropped Dirty-ROI Capture on UE 5.9 Metal GPU!
+            # Deduplicate / check total sparse area vs single union area
+            total_area = round(sum((qr[2] - qr[0]) * (qr[3] - qr[1]) for qr, _, _ in q_tiles), 4)
+            u_all = (
+                min(qr[0] for qr, _, _ in q_tiles),
+                min(qr[1] for qr, _, _ in q_tiles),
+                max(qr[2] for qr, _, _ in q_tiles),
+                max(qr[3] for qr, _, _ in q_tiles),
+            )
+            union_area = round((u_all[2] - u_all[0]) * (u_all[3] - u_all[1]), 4)
+            if len(q_tiles) > 1 and union_area <= total_area * 1.15:
+                q_roi, sw, sh = _quantize_roi(u_all, w, h, bucket_px=bucket_px)
+                q_tiles = [(q_roi, sw, sh)]
+                total_area = round((q_roi[2] - q_roi[0]) * (q_roi[3] - q_roi[1]), 4)
+
+            if total_area > float(req.get("max_roi_area", 0.48)):
+                meta = _capture_full_frame(w, h, out_path, quality_mode=quality_mode, output_format=output_format)
+                return {"ok": True, "mode": "cycles_opt", "roi_promoted_to_full": True, "promotion_reason": f"roi_area_exceeded({total_area})", "area_fraction": total_area, "path": out_path, "res": f"{w}x{h}", **meta, "ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+
+            # Disjoint Multi-ROI Asymmetric Sub-Frustum Capture using Dedicated Persistent Capture Pool!
             t_cap0 = time.perf_counter()
-            cap = _ensure_capture_rig()
-            _sync_camera_transform()
-            comp = cap.capture_component2d
-            _set_show_flags_tier(comp, 2 if quality_mode == "turbo" else 1)
-            rt_sub = _get_or_create_rt(sw, sh)
-            comp.texture_target = rt_sub
-            comp.use_custom_projection_matrix = True
-            comp.custom_projection_matrix = _make_ue_subfrustum_matrix(STATE["fov_h_deg"], w, h, roi[0], roi[1], roi[2], roi[3])
+            sf_tier = 2 if quality_mode == "turbo" else 1
 
             backup = STATE["still_cache"]["rgba8"].copy()
             write_path = "" if output_format in ("memory", "shm") else out_path
             shm_name = None
             shm_rev = None
-            if HAS_CPP_ZEROCOPY:
-                patch_buf = _cpp_capture_to_rgba8(comp, sw, sh)
-                t_cap1 = time.perf_counter()
-                t_exp1 = t_cap1
-                try:
-                    STATE["still_cache"]["rgba8"] = METAL_ACC.roi_composite_rgba8_inplace(
-                        STATE["still_cache"]["rgba8"],
-                        patch_buf,
-                        write_path,
-                        roi,
-                        inset=2,
-                        feather=10,
-                        compensate_spillover=True,
+            t_cap_acc = 0.0
+            t_exp_acc = 0.0
+            t_comp_acc = 0.0
+            try:
+                for ti, (roi_t, sw_t, sh_t) in enumerate(q_tiles):
+                    is_last = (ti == len(q_tiles) - 1)
+                    tile_write = write_path if is_last else ""
+                    comp = _get_or_create_roi_capture(sw_t, sh_t, slot=ti & 1)
+                    _set_show_flags_tier(comp, sf_tier)
+                    comp.use_custom_projection_matrix = True
+                    rt_sub = comp.texture_target
+                    comp.custom_projection_matrix = _make_ue_subfrustum_matrix(
+                        STATE["fov_h_deg"], w, h, roi_t[0], roi_t[1], roi_t[2], roi_t[3]
                     )
-                    if output_format == "shm":
-                        shm_name, shm_rev = _publish_to_shm(STATE["still_cache"]["rgba8"])
-                        nbytes = w * h * 4
-                    elif output_format == "memory":
-                        nbytes = w * h * 4
+                    tc0 = time.perf_counter()
+                    if HAS_CPP_ZEROCOPY:
+                        patch_buf = _cpp_capture_to_rgba8(comp, sw_t, sh_t)
+                        tc1 = time.perf_counter()
+                        t_cap_acc += (tc1 - tc0)
+                        STATE["still_cache"]["rgba8"] = METAL_ACC.roi_composite_rgba8_inplace(
+                            STATE["still_cache"]["rgba8"],
+                            patch_buf,
+                            tile_write,
+                            roi_t,
+                            inset=2,
+                            feather=10,
+                            compensate_spillover=True,
+                        )
+                        t_comp_acc += (time.perf_counter() - tc1)
                     else:
-                        nbytes = _verify_output(out_path, w, h)
-                except Exception as exc:
-                    STATE["still_cache"]["rgba8"] = backup
-                    return {"ok": False, "error": f"UE C++ Readback ROI composite failed (rolled back): {exc}"}
-            else:
-                comp.capture_scene()
-                t_cap1 = time.perf_counter()
-                patch_name = f"_ue_patch_{os.path.basename(out_path)}"
-                patch_path = os.path.join(SHM_DIR, patch_name)
-                unreal.RenderingLibrary.export_render_target(_get_world(), rt_sub, SHM_DIR, patch_name)
-                t_exp1 = time.perf_counter()
-                try:
-                    STATE["still_cache"]["rgba8"] = METAL_ACC.roi_composite_inplace(
-                        STATE["still_cache"]["rgba8"],
-                        patch_path,
-                        write_path,
-                        roi,
-                        inset=2,
-                        feather=10,
-                        compensate_spillover=True,
-                    )
-                    if output_format == "shm":
-                        shm_name, shm_rev = _publish_to_shm(STATE["still_cache"]["rgba8"])
-                        nbytes = w * h * 4
-                    elif output_format == "memory":
-                        nbytes = w * h * 4
-                    else:
-                        nbytes = _verify_output(out_path, w, h)
-                except Exception as exc:
-                    STATE["still_cache"]["rgba8"] = backup
-                    return {"ok": False, "error": f"UE ROI composite failed (rolled back): {exc}"}
-                finally:
-                    try:
-                        os.remove(patch_path)
-                    except OSError:
-                        pass
-            t_comp1 = time.perf_counter()
+                        comp.capture_scene()
+                        tc1 = time.perf_counter()
+                        t_cap_acc += (tc1 - tc0)
+                        patch_name = f"_ue_patch_{ti}_{os.path.basename(out_path)}"
+                        patch_path = os.path.join(SHM_DIR, patch_name)
+                        unreal.RenderingLibrary.export_render_target(_get_world(), rt_sub, SHM_DIR, patch_name)
+                        te1 = time.perf_counter()
+                        t_exp_acc += (te1 - tc1)
+                        try:
+                            STATE["still_cache"]["rgba8"] = METAL_ACC.roi_composite_inplace(
+                                STATE["still_cache"]["rgba8"],
+                                patch_path,
+                                tile_write,
+                                roi_t,
+                                inset=2,
+                                feather=10,
+                                compensate_spillover=True,
+                            )
+                        finally:
+                            try:
+                                os.remove(patch_path)
+                            except OSError:
+                                pass
+                        t_comp_acc += (time.perf_counter() - te1)
+
+                if output_format == "shm":
+                    shm_name, shm_rev = _publish_to_shm(STATE["still_cache"]["rgba8"])
+                    nbytes = w * h * 4
+                elif output_format == "memory":
+                    nbytes = w * h * 4
+                else:
+                    nbytes = _verify_output(out_path, w, h)
+            except Exception as exc:
+                STATE["still_cache"]["rgba8"] = backup
+                return {"ok": False, "error": f"UE Multi-ROI composite failed (rolled back): {exc}"}
+            finally:
+                comp.use_custom_projection_matrix = False
 
             STATE["still_cache"]["path"] = out_path
             STATE["still_cache"]["scene_rev"] = STATE["scene_rev"]
@@ -1200,18 +1330,19 @@ def handle_request(req: dict) -> dict:
                 "quality_mode": quality_mode,
                 "output_format": output_format,
                 "roi_promoted_to_full": False,
-                "roi": roi,
-                "sub_rt_res": f"{sw}x{sh}",
-                "area_fraction": area_frac,
+                "roi": u_all,
+                "num_roi_tiles": len(q_tiles),
+                "sub_rt_res": "+".join(f"{sw_t}x{sh_t}" for _, sw_t, sh_t in q_tiles),
+                "area_fraction": total_area,
                 "backend": "unreal_engine_5.9",
                 "path": out_path,
                 "res": f"{w}x{h}",
                 "bytes": nbytes,
                 "peak_rss_mb": get_peak_rss_mb(),
                 "profile_ms": {
-                    "ue_capture": round((t_cap1 - t_cap0) * 1000.0, 2),
-                    "ue_export": round((t_exp1 - t_cap1) * 1000.0, 2),
-                    "metal_composite_png": round((t_comp1 - t_exp1) * 1000.0, 2),
+                    "ue_capture": round(t_cap_acc * 1000.0, 2),
+                    "ue_export": round(t_exp_acc * 1000.0, 2),
+                    "metal_composite_png": round(t_comp_acc * 1000.0, 2),
                 },
                 "ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }

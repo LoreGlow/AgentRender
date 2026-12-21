@@ -1,6 +1,7 @@
 #include "AgentRenderBPLibrary.h"
 
 #include "Components/SceneCaptureComponent2D.h"
+#include "Editor/EditorPerformanceSettings.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "TextureResource.h"
 #include "RHI.h"
@@ -71,6 +72,15 @@ namespace
     }
 }
 
+void UAgentRenderBPLibrary::SetUnthrottledOffscreenMode()
+{
+    if (UEditorPerformanceSettings* PerfSettings = GetMutableDefault<UEditorPerformanceSettings>())
+    {
+        PerfSettings->bThrottleCPUWhenNotForeground = false;
+        PerfSettings->PostEditChange();
+    }
+}
+
 void UAgentRenderBPLibrary::ConfigureAINativeShowFlags(USceneCaptureComponent2D* CaptureComp, int32 Tier)
 {
     if (!CaptureComp)
@@ -128,6 +138,15 @@ void UAgentRenderBPLibrary::ConfigureAINativeShowFlags(USceneCaptureComponent2D*
         SF.SetGlobalIllumination(false);
         SF.SetReflectionEnvironment(false);
     }
+}
+
+void UAgentRenderBPLibrary::SetPathTracingMode(USceneCaptureComponent2D* CaptureComp, bool bEnablePathTracing)
+{
+    if (!CaptureComp)
+    {
+        return;
+    }
+    CaptureComp->ShowFlags.SetPathTracing(bEnablePathTracing);
 }
 
 bool UAgentRenderBPLibrary::ReadRenderTargetToPtr(

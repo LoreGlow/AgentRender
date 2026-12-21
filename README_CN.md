@@ -15,7 +15,7 @@
 [![Apple Metal 3.1 RT](https://img.shields.io/badge/Apple%20Silicon-Metal%203.1%20HW%20RT-000000.svg)](agentrender/native/kernels.metal)
 [![Protocols](https://img.shields.io/badge/Protocols-MCP%20%7C%20REST%20%7C%20OpenAI%20%7C%20Claude%20%7C%20Gemini-10B981.svg)](agentrender/harnesses.py)
 
-*面向自主 AI Agent 的通用双引擎 3D 渲染加速框架（**Blender 4.5 + Unreal Engine 5.9 + Apple Metal 3.1**）— 消费级显卡即可获得 **`12.9 ms`** 原生 Metal 硬件光追构图预览（`78.6×`）、**`3.4× – 21.7×`** Blender 1080p 满预算局部编辑提速（`0.81s` / `61.3 dB`），以及经独立复审验证的 UE 5.9 同档位无损全帧 **`2.28×–2.34×`**（最大通道差 `0`）、同像素 16 机位多视角 **`4.17×`** 与 1080p 视频 **`3.53×–6.08×`** 加速。*
+*面向自主 AI Agent 的通用双引擎 3D 渲染加速框架（**Blender 4.5 + Unreal Engine 5.9 + Apple Metal 3.1**）— 消费级显卡即可获得 **`12.9 ms`** 原生 Metal 硬件光追构图预览（`78.6×`）、**`3.4× – 21.7×`** Blender 1080p 满预算局部编辑提速（`0.81s` / `61.3 dB`），以及经独立复审验证的 UE 5.9 同档位无损全帧 **`2.28×–2.34×`**（最大通道差 `0`）、16 机位多视角 **`4.17×`**、1080p 视频 **`3.53×–6.08×`**，与 **Apple M5 硬件光追 Lumen 独立常驻子视锥池（1080p SHM `10.82×` / `46.06 dB`，4K UHD SHM `13.24×–20.76×` / `SSIM 0.9959`）**。*
 
 [60 秒快速上手](#-60-秒快速上手) • [视觉对比与残差图](#-视觉保真度对比含-6-残差热力图) • [权威基准评测](#-严谨基准评测apple-m5--16-gb) • [AI 框架接入](#-ai-agent-框架接入) • [适用边界与路线图](#-适用范围诚实边界与路线图) • [学术引用](#-学术引用)
 
@@ -213,7 +213,12 @@ agentrender api --port 8090 --daemon-port 9912
 | **`UE_S4_MegaStressCity`** *(461 actors)* | 65,221 px | 21.56 dB | **91.5 ms** (**2.43×**, `0/3` 升级全帧) | **99.99 dB** / **1.0000** | **23.2 FPS** (**4.75×**, 24 帧) | 21.5 → **97.6 / 42.5 dB** |
 | **`UE_S5_PhotorealStudio`** | 165,871 px | 20.65 dB | **106.1 ms** (**2.83×**, `0/3` 升级全帧) | **99.99 dB** / **1.0000** | **15.9 FPS** (**5.21×**, 48 帧) | 18.4 → **47.9 / 46.3 dB** |
 
-![Unreal Engine 5.9 1080p Strict Sub-Frustum ROI 对比图](comparison_gallery/v5_compare_UE5_RelicShrine_1080p_StrictROI.png)
+- **v5.3 Apple M5 硬件光追 Lumen（`r.RayTracing=1, r.Lumen.HardwareRayTracing=1`）+ 独立常驻 `SceneCapture2D` 子视锥池**（[`ue5_hwrt_pathtracer_results.json`](benchmark_suite/v5_ue5_audited_results/ue5_hwrt_pathtracer_results.json)，`UE_S3_OutdoorSunset`，可见变动 `89,703 px`，旧图复用仅 `20.24 dB`）：
+  - **1080p HWRT Lumen**：`M0_PersistGPU = 268.6 ms` → **`37.4 ms` PNG（`7.18×`）** / **`24.8 ms` SHM 零拷贝（`10.82×`）** — **`PSNR 46.06 dB`**、**`11×11 SSIM 0.9987`**、**`16px 接缝 42.57 dB`**。
+  - **4K UHD（`3840×2160`）HWRT Lumen**：`M0_PersistGPU = 546.6–1086.2 ms` *(两次独立复测)* → **`88.4–125.0 ms` PNG（`6.18×–8.69×`）** / **`41.3–52.3 ms` SHM 零拷贝（`13.24×–20.76×`）** — **`SSIM 0.9959`**、**`16px 接缝 42.92 dB`**。
+
+![Unreal Engine 5.9 1080p HWRT Lumen Pool-ROI 对比图](comparison_gallery/v5_compare_UE_S3_HWRT_Lumen_1080p.png)
+![Unreal Engine 5.9 4K UHD HWRT Lumen Pool-ROI 对比图](comparison_gallery/v5_compare_UE_S3_HWRT_Lumen_4K.png)
 
 > 使用完全相同的 SDK 与 CLI 驱动 UE 5.9：`agentrender serve --scene path/to/Project.uproject --ue-map /Game/Path/Map --port 9922`（或 `AgentRenderClient.connect_or_spawn("Project.uproject", ue_map="/Game/...")`）。
 
