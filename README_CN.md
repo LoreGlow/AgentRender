@@ -6,7 +6,7 @@
 
 # AgentRender: Universal AI-Native 3D Rendering Acceleration Engine
 
-[English](README.md) | **简体中文**
+[English](README.md) | **简体中文** | [🌐 在线交互展示主页](https://loreglow.github.io/AgentRender/)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](pyproject.toml)

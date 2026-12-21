@@ -1,0 +1,905 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentRender — Universal AI-Native 3D Rendering Acceleration Engine</title>
+  <meta name="description" content="Accelerate autonomous 3D authoring loops across Blender 4.5, Unreal Engine 5.9, and Apple Metal 3.1. Audited speedups up to 78.6x Hardware RT, 21.7x Blender 1080p ROI, and 6.08x UE5 Video." />
+  <link rel="icon" type="image/png" href="media/agentrender_logo.png" />
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-2: #0d1424;
+      --card: rgba(15, 23, 42, 0.72);
+      --border: rgba(56, 189, 248, 0.22);
+      --border-strong: rgba(52, 211, 153, 0.55);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --cyan: #38bdf8;
+      --emerald: #34d399;
+      --purple: #a855f7;
+      --amber: #f59e0b;
+      --radius: 18px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(900px 520px at 15% 8%, rgba(56, 189, 248, 0.16), transparent 60%),
+        radial-gradient(850px 500px at 85% 22%, rgba(52, 211, 153, 0.13), transparent 60%),
+        radial-gradient(700px 450px at 50% 80%, rgba(168, 85, 247, 0.10), transparent 65%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      overflow-x: hidden;
+    }
+
+    /* Subtle cyber grid background */
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      background-image:
+        linear-gradient(rgba(148, 163, 184, 0.04) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(148, 163, 184, 0.04) 1px, transparent 1px);
+      background-size: 56px 56px;
+      pointer-events: none;
+      z-index: -1;
+    }
+
+    .container { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+
+    /* Navbar */
+    nav {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      background: rgba(7, 11, 20, 0.78);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+    }
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 68px;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 1.15rem;
+      letter-spacing: -0.02em;
+    }
+    .brand img { width: 34px; height: 34px; border-radius: 8px; }
+    .nav-links { display: flex; align-items: center; gap: 24px; }
+    .nav-links a {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 0.92rem;
+      font-weight: 500;
+      transition: color 0.2s;
+    }
+    .nav-links a:hover { color: var(--text); }
+    .nav-actions { display: flex; align-items: center; gap: 10px; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 18px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 0.9rem;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: all 0.2s ease;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, #0ea5e9, #10b981);
+      color: #041019;
+      box-shadow: 0 8px 26px rgba(16, 185, 129, 0.28);
+    }
+    .btn-primary:hover { transform: translateY(-1px); filter: brightness(1.08); }
+    .btn-ghost {
+      background: rgba(30, 41, 59, 0.65);
+      color: var(--text);
+      border-color: rgba(148, 163, 184, 0.25);
+    }
+    .btn-ghost:hover { border-color: var(--cyan); color: var(--cyan); }
+
+    /* Hero */
+    .hero { padding: 68px 0 42px; text-align: center; }
+    .badge-row {
+      display: inline-flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+      margin-bottom: 22px;
+    }
+    .pill {
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid var(--border);
+      color: var(--cyan);
+    }
+    .pill.green { color: var(--emerald); border-color: rgba(52, 211, 153, 0.35); }
+    .pill.purple { color: #c084fc; border-color: rgba(192, 132, 252, 0.35); }
+
+    h1 {
+      font-size: clamp(2.3rem, 5vw, 4.1rem);
+      font-weight: 800;
+      letter-spacing: -0.035em;
+      line-height: 1.08;
+      margin-bottom: 18px;
+      background: linear-gradient(135deg, #ffffff 15%, #7dd3fc 58%, #34d399 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .hero-sub {
+      max-width: 820px;
+      margin: 0 auto 30px;
+      color: var(--muted);
+      font-size: clamp(1rem, 1.5vw, 1.18rem);
+    }
+    .hero-cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; margin-bottom: 42px; }
+
+    /* Video Showcase Frame */
+    .video-shell {
+      position: relative;
+      border-radius: 22px;
+      padding: 6px;
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.45), rgba(52, 211, 153, 0.35), rgba(168, 85, 247, 0.35));
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
+      margin-bottom: 44px;
+    }
+    .video-shell video {
+      display: block;
+      width: 100%;
+      border-radius: 17px;
+      background: #020617;
+    }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 14px;
+      margin-bottom: 72px;
+    }
+    .kpi-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 16px;
+      text-align: center;
+      transition: transform 0.2s, border-color 0.2s;
+    }
+    .kpi-card:hover { transform: translateY(-3px); border-color: var(--border-strong); }
+    .kpi-val {
+      font-size: 2rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      background: linear-gradient(135deg, #38bdf8, #34d399);
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .kpi-label { font-size: 0.82rem; color: var(--muted); margin-top: 4px; }
+
+    /* Sections */
+    section { padding: 48px 0; }
+    .sec-tag {
+      display: inline-block;
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--emerald);
+      margin-bottom: 8px;
+    }
+    h2 {
+      font-size: clamp(1.7rem, 3vw, 2.4rem);
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      margin-bottom: 10px;
+    }
+    .sec-desc { color: var(--muted); max-width: 760px; margin-bottom: 28px; }
+
+    /* Interactive Wipe Showcase */
+    .tabs { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; }
+    .tab-btn {
+      padding: 10px 16px;
+      border-radius: 12px;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      background: rgba(15, 23, 42, 0.7);
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.88rem;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .tab-btn.active {
+      background: rgba(16, 185, 129, 0.16);
+      border-color: var(--emerald);
+      color: var(--text);
+    }
+
+    .showcase-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 20px;
+    }
+    .wipe-container {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border-radius: 14px;
+      overflow: hidden;
+      user-select: none;
+      touch-action: none;
+      background: #020617;
+      cursor: ew-resize;
+    }
+    .wipe-container img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      pointer-events: none;
+    }
+    .wipe-after-wrap {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      clip-path: inset(0 0 0 50%);
+    }
+    .wipe-handle {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      width: 3px;
+      background: var(--cyan);
+      box-shadow: 0 0 18px rgba(56, 189, 248, 0.85);
+      pointer-events: none;
+    }
+    .wipe-knob {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: rgba(7, 11, 20, 0.9);
+      border: 2px solid var(--cyan);
+      color: var(--cyan);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 0.9rem;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.6);
+    }
+    .wipe-badge {
+      position: absolute;
+      top: 14px;
+      padding: 7px 13px;
+      border-radius: 10px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      backdrop-filter: blur(10px);
+      background: rgba(7, 11, 20, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      z-index: 4;
+    }
+    .wipe-badge.left { left: 14px; color: #e2e8f0; }
+    .wipe-badge.right { right: 14px; color: var(--emerald); border-color: rgba(52, 211, 153, 0.45); }
+    .showcase-meta {
+      margin-top: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .hidden { display: none !important; }
+
+    /* Architecture 4-Layer Cards */
+    .arch-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 18px;
+    }
+    .arch-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+    }
+    .arch-tier {
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--cyan);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 6px;
+    }
+    .arch-card h3 { font-size: 1.2rem; margin-bottom: 8px; }
+    .arch-card p { font-size: 0.92rem; color: var(--muted); }
+    .arch-metric {
+      display: inline-block;
+      margin-top: 14px;
+      padding: 5px 12px;
+      border-radius: 8px;
+      background: rgba(52, 211, 153, 0.12);
+      color: var(--emerald);
+      font-weight: 700;
+      font-size: 0.84rem;
+    }
+
+    /* Benchmarks Table + Bars */
+    .bench-panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 24px;
+      overflow-x: auto;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { padding: 13px 14px; text-align: left; border-bottom: 1px solid rgba(148, 163, 184, 0.12); }
+    th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; }
+    td strong { color: var(--emerald); }
+    .bar-wrap { display: flex; align-items: center; gap: 10px; min-width: 160px; }
+    .bar-track { flex: 1; height: 9px; border-radius: 99px; background: rgba(30, 41, 59, 0.9); overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #38bdf8, #34d399); }
+
+    /* Code Box */
+    .code-box {
+      position: relative;
+      background: #040812;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 16px;
+      padding: 20px 22px;
+      overflow-x: auto;
+      font-family: "SF Mono", "JetBrains Mono", Menlo, monospace;
+      font-size: 0.86rem;
+      line-height: 1.6;
+      color: #e2e8f0;
+    }
+    .copy-btn {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(15, 23, 42, 0.9);
+      color: var(--cyan);
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    footer {
+      border-top: 1px solid rgba(148, 163, 184, 0.12);
+      padding: 36px 0 54px;
+      margin-top: 40px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    footer a { color: var(--cyan); text-decoration: none; }
+
+    @media (max-width: 960px) {
+      .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+      .arch-grid { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+
+<nav>
+  <div class="container nav-inner">
+    <a class="brand" href="#">
+      <img src="media/agentrender_logo.png" alt="AgentRender Logo" />
+      <span>AgentRender <span style="color:var(--emerald);font-size:0.82rem;">v5.2</span></span>
+    </a>
+    <div class="nav-links">
+      <a href="#showcase" data-en="Interactive Demo" data-zh="交互对比">Interactive Demo</a>
+      <a href="#architecture" data-en="Architecture" data-zh="四层架构">Architecture</a>
+      <a href="#benchmarks" data-en="Audited Benchmarks" data-zh="审计级评测">Audited Benchmarks</a>
+      <a href="#quickstart" data-en="Quickstart" data-zh="快速上手">Quickstart</a>
+    </div>
+    <div class="nav-actions">
+      <button class="btn btn-ghost" id="langToggle" type="button">中文</button>
+      <a class="btn btn-primary" href="https://github.com/LoreGlow/AgentRender" target="_blank" rel="noopener">GitHub ★</a>
+    </div>
+  </div>
+</nav>
+
+<main class="container">
+  <!-- HERO -->
+  <section class="hero">
+    <div class="badge-row">
+      <span class="pill">Blender 4.5 Cycles</span>
+      <span class="pill green">Unreal Engine 5.9 C++ RHI</span>
+      <span class="pill purple">Apple Metal 3.1 Hardware RT</span>
+      <span class="pill">MCP · OpenAI · Claude · Gemini</span>
+    </div>
+
+    <h1 data-en="Universal AI-Native 3D Rendering Acceleration Engine" data-zh="面向 AI Agent 的通用 3D 渲染加速引擎">
+      Universal AI-Native 3D Rendering Acceleration Engine
+    </h1>
+
+    <p class="hero-sub"
+       data-en="Stop burning GPU minutes on human viewports and cold CLI startups. AgentRender gives autonomous AI agents 12.9 ms native Metal hardware ray-traced previews, 21.7× Blender 1080p full-budget local edits, and post-audit verified UE 5.9 C++ RHI readback, 4×4 multi-view atlases, and real-time shadow-preserved video."
+       data-zh="别再让 AI Agent 把 GPU 算力浪费在人类视口与冷启动上。AgentRender 提供 12.9 ms 原生 Metal 硬件光追预览、21.7× Blender 1080p 满预算局部编辑，以及经独立复审验证的 UE 5.9 C++ 零中间导出回读、4×4 多视角图集与全动态阴影保真视频。">
+      Stop burning GPU minutes on human viewports and cold CLI startups. AgentRender gives autonomous AI agents 12.9 ms native Metal hardware ray-traced previews, 21.7× Blender 1080p full-budget local edits, and post-audit verified UE 5.9 C++ RHI readback, 4×4 multi-view atlases, and real-time shadow-preserved video.
+    </p>
+
+    <div class="hero-cta">
+      <a class="btn btn-primary" href="https://github.com/LoreGlow/AgentRender" target="_blank" rel="noopener" data-en="Explore on GitHub" data-zh="前往 GitHub 仓库">Explore on GitHub</a>
+      <a class="btn btn-ghost" href="#showcase" data-en="Drag Live Comparisons ↓" data-zh="拖动对比真机画质 ↓">Drag Live Comparisons ↓</a>
+      <a class="btn btn-ghost" href="https://github.com/LoreGlow/AgentRender/blob/main/AUDIT_PACKAGE_UE5.md" target="_blank" rel="noopener" data-en="Read Audit Package" data-zh="查看独立复审包">Read Audit Package</a>
+    </div>
+
+    <div class="video-shell">
+      <video autoplay muted loop playsinline controls poster="media/promo_poster.png">
+        <source src="media/promo_demo.mp4" type="video/mp4" />
+      </video>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-val">78.6×</div>
+        <div class="kpi-label" data-en="Apple M5 Metal HW RT Preview (12.9 ms)" data-zh="Apple M5 原生硬件光追预览 (12.9 ms)">Apple M5 Metal HW RT Preview (12.9 ms)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">21.7×</div>
+        <div class="kpi-label" data-en="Blender 1080p 64spp Strict ROI (61.3 dB)" data-zh="Blender 1080p 满预算 ROI (61.3 dB)">Blender 1080p 64spp Strict ROI (61.3 dB)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">6.08×</div>
+        <div class="kpi-label" data-en="UE 5.9 1080p Video vs Persistent GPU" data-zh="UE 5.9 1080p 视频提速 (vs 常驻 GPU)">UE 5.9 1080p Video vs Persistent GPU</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">4.17×</div>
+        <div class="kpi-label" data-en="UE 5.9 16-View Atlas (Same Pixels & Tier 0)" data-zh="UE 5.9 16 机位图集 (同像素同档位)">UE 5.9 16-View Atlas (Same Pixels & Tier 0)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">2.34×</div>
+        <div class="kpi-label" data-en="UE 5.9 Bit-Exact 1080p Full-Frame (0 Diff)" data-zh="UE 5.9 逐像素无损全帧 (最大误差 0)">UE 5.9 Bit-Exact 1080p Full-Frame (0 Diff)</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- INTERACTIVE SHOWCASE -->
+  <section id="showcase">
+    <span class="sec-tag" data-en="VISUAL PROOF" data-zh="真机画质验证">VISUAL PROOF</span>
+    <h2 data-en="Interactive Side-by-Side Comparison" data-zh="可交互拖动对比（真机实测画面）">Interactive Side-by-Side Comparison</h2>
+    <p class="sec-desc"
+       data-en="Drag the cyan divider across real 1080p renders to inspect seams, shadows, and reflections—or switch tabs to play our 48-frame UE 5.9 studio video and 16-camera VLM contact sheet."
+       data-zh="左右拖动青色分隔条，逐像素检验接缝、阴影与反射保真度；或切换标签播放 UE 5.9 48 帧写实暗棚左右分屏视频与 16 机位 4×4 VLM 联系表图集。">
+      Drag the cyan divider across real 1080p renders to inspect seams, shadows, and reflections—or switch tabs to play our 48-frame UE 5.9 studio video and 16-camera VLM contact sheet.
+    </p>
+
+    <div class="tabs" id="showcaseTabs">
+      <button class="tab-btn active" data-tab="blender-s5">Blender 1080p 64spp (21.68×)</button>
+      <button class="tab-btn" data-tab="ue-s3">UE 5.9 Outdoor Shadow-Cone (3.99×)</button>
+      <button class="tab-btn" data-tab="ue-s5-video">UE 5.9 48f Studio Video (5.21×)</button>
+      <button class="tab-btn" data-tab="ue-atlas">UE 5.9 16-View VLM Atlas (4.17×)</button>
+    </div>
+
+    <div class="showcase-card">
+      <!-- Interactive Wipe Panel -->
+      <div id="panelWipe">
+        <div class="wipe-container" id="wipeBox">
+          <img id="wipeBefore" src="media/wipe_blender_s5_before.jpg" alt="Baseline render" />
+          <div class="wipe-after-wrap" id="wipeAfterWrap">
+            <img id="wipeAfter" src="media/wipe_blender_s5_after.jpg" alt="AgentRender output" />
+          </div>
+          <div class="wipe-badge left" id="wipeLabelL">M0_PersistGPU: 17.52 s</div>
+          <div class="wipe-badge right" id="wipeLabelR">AgentRender Strict ROI: 0.81 s (21.68×)</div>
+          <div class="wipe-handle" id="wipeHandle"><div class="wipe-knob">↔</div></div>
+        </div>
+        <div class="showcase-meta" id="wipeMeta">
+          <span><strong>Scene:</strong> S5_Mega_CathedralForest (1,071 objects, 1080p @ 64 spp)</span>
+          <span><strong>Quality:</strong> 61.30 dB PSNR · 16px Seam 56.14 dB · 11×11 SSIM 0.9998</span>
+        </div>
+      </div>
+
+      <!-- UE5 48f Studio Video Panel -->
+      <div id="panelVideo" class="hidden">
+        <video autoplay muted loop playsinline controls style="width:100%;border-radius:14px;background:#020617;">
+          <source src="media/v5_UE5_Photoreal_SideBySide_1080p.mp4" type="video/mp4" />
+        </video>
+        <div class="showcase-meta">
+          <span><strong>Scene:</strong> UE_S5_PhotorealStudio (48 frames @ 1080p24, 165,871 changed pixels)</span>
+          <span><strong>Result:</strong> 3.06 → 15.94 FPS (<strong>5.21×</strong> vs Persist) · Stale 18.4 dB → <strong>47.9 dB Mean / 46.3 dB Min</strong></span>
+        </div>
+      </div>
+
+      <!-- UE5 16-View Atlas Panel -->
+      <div id="panelAtlas" class="hidden">
+        <img src="media/v5_UE5_BatchMultiView_16Cam_4x4Atlas.png" alt="UE 5.9 16-Camera 4x4 VLM Contact Sheet Atlas" style="width:100%;border-radius:14px;display:block;" />
+        <div class="showcase-meta">
+          <span><strong>Matched-Resolution Benchmark:</strong> 16 × 480×270 Tier-0 UE Export (1,137.6 ms) → Single-RPC Batch Atlas (<strong>273.0 ms</strong>)</span>
+          <span><strong>Throughput:</strong> <strong>4.17×</strong> Same Pixels & Same Tier 0 · <strong>17.06 ms / view</strong></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4-LAYER ARCHITECTURE -->
+  <section id="architecture">
+    <span class="sec-tag" data-en="SYSTEM DESIGN" data-zh="底层架构设计">SYSTEM DESIGN</span>
+    <h2 data-en="4-Layer AI-Native Rendering Runtime" data-zh="四层 AI 原生渲染运行时">4-Layer AI-Native Rendering Runtime</h2>
+    <p class="sec-desc"
+       data-en="Every request is routed to the lowest-cost physical tier that guarantees the agent's exact semantic or pixel requirement—never silently degrading final quality."
+       data-zh="按 AI Agent 的意图精准路由到最低算力物理层级，同时严格隔离预览与满预算终稿，绝不静默降画质。">
+      Every request is routed to the lowest-cost physical tier that guarantees the agent's exact semantic or pixel requirement—never silently degrading final quality.
+    </p>
+
+    <div class="arch-grid">
+      <div class="arch-card">
+        <div class="arch-tier">Layer 1 · Semantic Gate</div>
+        <h3 data-en="Zero-Pixel 3D Spatial Verification" data-zh="零像素 3D 空间语义校验">Zero-Pixel 3D Spatial Verification</h3>
+        <p data-en="Answers grounding, contact gaps, AABB intersections, and camera occlusion via native BVH / UE5 3D line-trace without rendering a single pixel."
+           data-zh="直接调用 Blender BVH / UE5 3D 射线追踪回答贴地间隙、碰撞与相机遮挡，无需渲染任何像素。">
+          Answers grounding, contact gaps, AABB intersections, and camera occlusion via native BVH / UE5 3D line-trace without rendering a single pixel.
+        </p>
+        <span class="arch-metric">&lt; 0.6 ms latency</span>
+      </div>
+
+      <div class="arch-card">
+        <div class="arch-tier">Layer 2 · Hardware RT Preview</div>
+        <h3 data-en="Native Apple Metal 3.1 BLAS + TLAS Engine" data-zh="自研 Apple Metal 3.1 硬件光追预览引擎">Native Apple Metal 3.1 BLAS + TLAS Engine</h3>
+        <p data-en="Custom Metal compute ray-tracing kernel (MTLAccelerationStructure) with direct shadows, 2-ray AO, and GGX PBR for instant framing & layout iteration."
+           data-zh="自研 Metal 硬件光追核（BLAS + TLAS）支持硬阴影、双射线 AO 与 GGX 材质，毫秒级构图与布局迭代。">
+          Custom Metal compute ray-tracing kernel (MTLAccelerationStructure) with direct shadows, 2-ray AO, and GGX PBR for instant framing & layout iteration.
+        </p>
+        <span class="arch-metric">12.9 ms @ 540p (78.6× vs Persist)</span>
+      </div>
+
+      <div class="arch-card">
+        <div class="arch-tier">Layer 3 · Localized Editing</div>
+        <h3 data-en="Bucket-Quantized Dirty-ROI + Shadow-Cone Raycast" data-zh="64px 分桶脏区域 ROI + 光源阴影锥追踪">Bucket-Quantized Dirty-ROI + Shadow-Cone Raycast</h3>
+        <p data-en="Projects dirty actors + Directional/Point/SpotLight shadow footprints into 64px quantized sub-frustums, composited via Metal cosine feathering + 4×4 harmonic spillover."
+           data-zh="将脏物体与定向光/点光源阴影落点并入 64px 量化子视锥体，经 Metal 余弦羽化与 4×4 谐波溢出补偿无缝合成。">
+          Projects dirty actors + Directional/Point/SpotLight shadow footprints into 64px quantized sub-frustums, composited via Metal cosine feathering + 4×4 harmonic spillover.
+        </p>
+        <span class="arch-metric">3.4× – 21.7× (Blender) · 3.99× – 6.08× (UE5)</span>
+      </div>
+
+      <div class="arch-card">
+        <div class="arch-tier">Layer 4 · Engine Bypass & I/O</div>
+        <h3 data-en="UE 5.9 C++ Plugin Readback + RHI Queue + SHM" data-zh="UE 5.9 C++ 插件直读 + RHI 双缓冲 + 共享内存">UE 5.9 C++ Plugin Readback + RHI Queue + SHM</h3>
+        <p data-en="Bypasses UE's single-threaded PNG exporter with unified-memory ReadPixels / FRHIGPUTextureReadback, 8-core parallel RFC-2083 PNG, and POSIX SharedMemory transport."
+           data-zh="绕过 UE 单线程 PNG 导出瓶颈，采用统一内存直读、双缓冲 RHI 排队、8 核并行无损 PNG 与跨进程 POSIX 共享内存直通。">
+          Bypasses UE's single-threaded PNG exporter with unified-memory ReadPixels / FRHIGPUTextureReadback, 8-core parallel RFC-2083 PNG, and POSIX SharedMemory transport.
+        </p>
+        <span class="arch-metric">2.28× – 2.34× Bit-Exact Full-Frame (0 Diff)</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- BENCHMARKS -->
+  <section id="benchmarks">
+    <span class="sec-tag" data-en="INDEPENDENTLY AUDITED" data-zh="经独立外部复审验证">INDEPENDENTLY AUDITED</span>
+    <h2 data-en="Audited Benchmarks (Apple M5 / 16 GB)" data-zh="严谨基准实测（Apple M5 / 16 GB）">Audited Benchmarks (Apple M5 / 16 GB)</h2>
+    <p class="sec-desc"
+       data-en="Every number below is measured against a fair matched persistent-GPU baseline (zero cold-CLI multiplication extrapolation), with 11×11 sliding-window SSIM, visible-edit pixel verification, and 14/14 passing unit & live P0 tests."
+       data-zh="以下全部数据均与公平匹配的常驻 GPU 基线正面对比（零冷启动乘法外推），采用标准 11×11 滑窗 SSIM、可见编辑像素验证，全部 14 项单元测试与实时 P0 探针通过。">
+      Every number below is measured against a fair matched persistent-GPU baseline (zero cold-CLI multiplication extrapolation), with 11×11 sliding-window SSIM, visible-edit pixel verification, and 14/14 passing unit & live P0 tests.
+    </p>
+
+    <div class="tabs" id="benchTabs">
+      <button class="tab-btn active" data-bench="ue5">Unreal Engine 5.9 (v5.2.0 Post-Audit)</button>
+      <button class="tab-btn" data-bench="blender">Blender 4.5 Cycles (v4.0 Audited)</button>
+    </div>
+
+    <div class="bench-panel" id="benchUE5">
+      <table>
+        <thead>
+          <tr>
+            <th>UE 5.9 Audited Task</th>
+            <th>M0_PersistGPU</th>
+            <th>AgentRender-UE5</th>
+            <th>Speedup vs Persist</th>
+            <th>Verified Quality / Proof</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Matched 1080p Full-Frame (Tier 0, 7-run rand)</td>
+            <td>107.96 ms</td>
+            <td><strong>47.32 ms</strong></td>
+            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:36%"></div></div><strong>2.28×</strong></div></td>
+            <td>Max RGB Diff = <strong>0</strong> (Bit-Exact)</td>
+          </tr>
+          <tr>
+            <td>Matched 1080p Full-Frame (Tier 1 Strict)</td>
+            <td>107.96 ms</td>
+            <td><strong>46.06 ms</strong></td>
+            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:38%"></div></div><strong>2.34×</strong></div></td>
+            <td>Max RGB Diff = <strong>0</strong> (Bit-Exact)</td>
+          </tr>
+          <tr>
+            <td>Matched 16-View Multi-View (16 × 480×270 Tier 0)</td>
+            <td>1,137.6 ms</td>
+            <td><strong>273.0 ms</strong> (17.1 ms/v)</td>
+            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:68%"></div></div><strong>4.17×</strong></div></td>
+            <td>Same pixels &amp; same Tier 0 ShowFlags</td>
+          </tr>
+          <tr>
+            <td>UE_S3_OutdoorSunset 1080p Edit (89,380 px changed)</td>
+            <td>276.38 ms</td>
+            <td><strong>69.28 ms</strong> (3/3 ROI)</td>
+            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:65%"></div></div><strong>3.99×</strong></div></td>
+            <td>Stale 20.0 dB → <strong>43.02 dB</strong> (SSIM 0.9972)</td>
+          </tr>
+          <tr>
+            <td>UE_S5_PhotorealStudio 48f Video (165,871 px changed)</td>
+            <td>3.06 FPS</td>
+            <td><strong>15.94 FPS</strong></td>
+            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:86%"></div></div><strong>5.21×</strong></div></td>
+            <td>Stale 18.4 dB → <strong>47.9 dB</strong> (Min 46.3 dB)</td>
+          </tr>
+          <tr>
+            <td>UE_S3_OutdoorSunset 24f Video</td>
+            <td>4.12 FPS</td>
+            <td><strong>25.04 FPS</strong></td>
+            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:100%"></div></div><strong>6.08×</strong></div></td>
+            <td>Stale 20.6 dB → <strong>36.9 dB</strong> Mean</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="bench-panel hidden" id="benchBlender">
+      <table>
+        <thead>
+          <tr>
+            <th>Blender 4.5 Cycles Audited Task</th>
+            <th>M0_PersistGPU</th>
+            <th>AgentRender</th>
+            <th>Speedup vs Persist</th>
+            <th>Verified Quality</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Apple M5 Native Metal 3.1 Hardware RT Preview</td>
+            <td>1,011.7 ms</td>
+            <td><strong>12.9 ms</strong></td>
+            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:100%"></div></div><strong>78.55×</strong></div></td>
+            <td>Preview tier (BLAS + TLAS direct RT)</td>
+          </tr>
+          <tr>
+            <td>S5_Mega_CathedralForest (1080p @ 64 spp Strict ROI)</td>
+            <td>17.52 s</td>
+            <td><strong>0.81 s</strong></td>
+            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:72%"></div></div><strong>21.68×</strong></div></td>
+            <td><strong>61.30 dB</strong> · 16px Seam 56.14 dB · SSIM 0.9998</td>
+          </tr>
+          <tr>
+            <td>Unseen_CyberTemple (1080p @ 64 spp Strict ROI)</td>
+            <td>13.52 s</td>
+            <td><strong>1.41 s</strong></td>
+            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:55%"></div></div><strong>9.59×</strong></div></td>
+            <td><strong>51.42 dB</strong> · 16px Seam 56.88 dB · SSIM 0.9990</td>
+          </tr>
+          <tr>
+            <td>S1_Outdoor_Foliage (1080p @ 64 spp Strict ROI)</td>
+            <td>24.73 s</td>
+            <td><strong>5.12 s</strong></td>
+            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:40%"></div></div><strong>4.83×</strong></div></td>
+            <td><strong>37.66 dB</strong> · 16px Seam 43.02 dB · SSIM 0.9963</td>
+          </tr>
+          <tr>
+            <td>11-Step Real Agent Workflow (5 Scenes, Strict / Fast)</td>
+            <td>10.9 – 32.4 s</td>
+            <td><strong>2.4 – 9.4 s</strong></td>
+            <td><div class="bar-wrap"><div class="bar-track"><div class="bar-fill" style="width:38%"></div></div><strong>2.8× – 5.0×</strong></div></td>
+            <td>Final <strong>62.9 – 68.8 dB</strong> · SSIM 0.9999</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- QUICKSTART -->
+  <section id="quickstart">
+    <span class="sec-tag" data-en="60-SECOND SETUP" data-zh="60 秒极速接入">60-SECOND SETUP</span>
+    <h2 data-en="Drop-In SDK, CLI & MCP Integration" data-zh="一行接入 Python SDK、CLI 与 MCP">Drop-In SDK, CLI & MCP Integration</h2>
+
+    <div class="tabs" id="codeTabs">
+      <button class="tab-btn active" data-code="python">Python SDK</button>
+      <button class="tab-btn" data-code="ue5">UE 5.9 Server</button>
+      <button class="tab-btn" data-code="mcp">Claude / Cursor MCP</button>
+      <button class="tab-btn" data-code="bibtex">BibTeX</button>
+    </div>
+
+    <div class="code-box">
+      <button class="copy-btn" id="copyBtn" type="button">Copy</button>
+      <pre id="codeContent"><code>from agentrender import AgentRenderClient, RenderIntent
+
+# Works seamlessly on .blend, .glb, .usd, .fbx, .obj, or .uproject!
+cli, proc = AgentRenderClient.connect_or_spawn("scene.glb")
+try:
+    print(cli.verify_spatial("HeroObject"))  # &lt;0.6 ms zero-pixel 3D raycast
+    cli.render_auto(RenderIntent.FRAMING_CHECK, preview_backend="metal_rt", out="preview.png")
+    cli.render_auto(RenderIntent.FINAL_RENDER, w=1920, h=1080, samples=64, out="base.png")
+
+    cli.move("HeroObject", dx=0.12, dz=0.05)
+    cli.render_auto(RenderIntent.LOCAL_EDIT, w=1920, h=1080, samples=64, out="edited.png")
+finally:
+    cli.shutdown()
+    if proc: proc.wait()</code></pre>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="container">
+    <p><strong>AgentRender v5.2.0</strong> — MIT License · 14/14 Tests Passing · Independently Audited</p>
+    <p style="margin-top:8px;">
+      <a href="https://github.com/LoreGlow/AgentRender" target="_blank" rel="noopener">GitHub Repository</a> ·
+      <a href="https://github.com/LoreGlow/AgentRender/blob/main/README_CN.md" target="_blank" rel="noopener">简体中文文档</a> ·
+      <a href="https://github.com/LoreGlow/AgentRender/blob/main/AUDIT_PACKAGE_UE5.md" target="_blank" rel="noopener">UE 5.9 Audit Package</a>
+    </p>
+  </div>
+</footer>
+
+<script>
+  // 1. Bilingual EN / ZH toggle
+  let lang = "en";
+  const langBtn = document.getElementById("langToggle");
+  langBtn.addEventListener("click", () => {
+    lang = lang === "en" ? "zh" : "en";
+    langBtn.textContent = lang === "en" ? "中文" : "EN";
+    document.querySelectorAll("[data-en]").forEach((el) => {
+      el.textContent = el.getAttribute("data-" + lang);
+    });
+  });
+
+  // 2. Interactive Before/After Wipe Slider
+  const wipeBox = document.getElementById("wipeBox");
+  const wipeAfterWrap = document.getElementById("wipeAfterWrap");
+  const wipeHandle = document.getElementById("wipeHandle");
+  let dragging = false;
+
+  function setWipe(clientX) {
+    const rect = wipeBox.getBoundingClientRect();
+    const pct = Math.max(4, Math.min(96, ((clientX - rect.left) / rect.width) * 100));
+    wipeAfterWrap.style.clipPath = `inset(0 0 0 ${pct}%)`;
+    wipeHandle.style.left = `${pct}%`;
+  }
+  wipeBox.addEventListener("pointerdown", (e) => { dragging = true; wipeBox.setPointerCapture(e.pointerId); setWipe(e.clientX); });
+  wipeBox.addEventListener("pointermove", (e) => { if (dragging) setWipe(e.clientX); });
+  wipeBox.addEventListener("pointerup", () => { dragging = false; });
+
+  // 3. Showcase Tabs
+  const wipePresets = {
+    "blender-s5": {
+      before: "media/wipe_blender_s5_before.jpg",
+      after: "media/wipe_blender_s5_after.jpg",
+      left: "M0_PersistGPU: 17.52 s",
+      right: "AgentRender Strict ROI: 0.81 s (21.68×)",
+      metaL: "<strong>Scene:</strong> S5_Mega_CathedralForest (1,071 objects, 1080p @ 64 spp)",
+      metaR: "<strong>Quality:</strong> 61.30 dB PSNR · 16px Seam 56.14 dB · 11×11 SSIM 0.9998",
+    },
+    "ue-s3": {
+      before: "media/wipe_ue_s3_before.jpg",
+      after: "media/wipe_ue_s3_after.jpg",
+      left: "UE 5.9 M0_PersistGPU: 276.4 ms",
+      right: "AgentRender-UE5 Shadow-Cone ROI: 69.3 ms (3.99×)",
+      metaL: "<strong>Scene:</strong> UE_S3_OutdoorSunset (199 actors, 89,380 visible changed pixels)",
+      metaR: "<strong>Quality:</strong> Stale Reuse 20.0 dB → <strong>43.02 dB PSNR · SSIM 0.9972</strong>",
+    },
+  };
+
+  document.querySelectorAll("#showcaseTabs .tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#showcaseTabs .tab-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const t = btn.dataset.tab;
+      document.getElementById("panelWipe").classList.toggle("hidden", !(t in wipePresets));
+      document.getElementById("panelVideo").classList.toggle("hidden", t !== "ue-s5-video");
+      document.getElementById("panelAtlas").classList.toggle("hidden", t !== "ue-atlas");
+      if (t in wipePresets) {
+        const p = wipePresets[t];
+        document.getElementById("wipeBefore").src = p.before;
+        document.getElementById("wipeAfter").src = p.after;
+        document.getElementById("wipeLabelL").textContent = p.left;
+        document.getElementById("wipeLabelR").textContent = p.right;
+        document.getElementById("wipeMeta").innerHTML = `<span>${p.metaL}</span><span>${p.metaR}</span>`;
+      }
+    });
+  });
+
+  // 4. Benchmark Tabs
+  document.querySelectorAll("#benchTabs .tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#benchTabs .tab-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const b = btn.dataset.bench;
+      document.getElementById("benchUE5").classList.toggle("hidden", b !== "ue5");
+      document.getElementById("benchBlender").classList.toggle("hidden", b !== "blender");
+    });
+  });
+
+  // 5. Quickstart Code Tabs & Copy
+  const snippets = {
+    python: `from agentrender import AgentRenderClient, RenderIntent
+
+# Works seamlessly on .blend, .glb, .usd, .fbx, .obj, or .uproject!
+cli, proc = AgentRenderClient.connect_or_spawn("scene.glb")
+try:
+    print(cli.verify_spatial("HeroObject"))  # <0.6 ms zero-pixel 3D raycast
+    cli.render_auto(RenderIntent.FRAMING_CHECK, preview_backend="metal_rt", out="preview.png")
+    cli.render_auto(RenderIntent.FINAL_RENDER, w=1920, h=1080, samples=64, out="base.png")
+
+    cli.move("HeroObject", dx=0.12, dz=0.05)
+    cli.render_auto(RenderIntent.LOCAL_EDIT, w=1920, h=1080, samples=64, out="edited.png")
+finally:
+    cli.shutdown()
+    if proc: proc.wait()`,
+    ue5: `# 1. Build Metal 3.1 shaders + C++/ObjC++ accelerator (~2s)
+bash agentrender/native/build_metal.sh
+
+# 2. Launch persistent offscreen UE 5.9 Metal GPU daemon
+agentrender serve --scene path/to/Project.uproject --ue-map /Game/Path/Map --port 9922
+
+# 3. Verify all 14 unit & post-audit manifest tests
+python3 -m unittest discover -s tests -v`,
+    mcp: `# Generate ready-to-paste MCP config for Claude Code, Cursor, Antigravity, Windsurf, Cline
+agentrender harness-config --target claude-code
+
+# Or OpenAI / Anthropic / Gemini function-calling schemas
+agentrender harness-config --target openai`,
+    bibtex: `@software{agentrender2026,
+  title   = {AgentRender: Universal AI-Native 3D Rendering Acceleration Engine},
+  author  = {AgentRender Authors},
+  year    = {2026},
+  version = {5.2.0},
+  url     = {https://github.com/LoreGlow/AgentRender},
+  license = {MIT}
+}`,
+  };
+
+  const codeEl = document.getElementById("codeContent");
+  document.querySelectorAll("#codeTabs .tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#codeTabs .tab-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      codeEl.textContent = snippets[btn.dataset.code];
+    });
+  });
+
+  const copyBtn = document.getElementById("copyBtn");
+  copyBtn.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(codeEl.textContent);
+    copyBtn.textContent = "Copied ✓";
+    setTimeout(() => (copyBtn.textContent = "Copy"), 1500);
+  });
+</script>
+</body>
+</html>
