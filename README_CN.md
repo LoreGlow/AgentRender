@@ -11,10 +11,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](pyproject.toml)
 [![Blender 4.x](https://img.shields.io/badge/Blender-4.5%20LTS-E87D0D.svg)](agentrender/backends/blender_daemon.py)
+[![Unreal Engine 5.9](https://img.shields.io/badge/Unreal%20Engine-5.9%20C%2B%2B%20RHI-313131.svg)](ue5_plugin/AgentRenderUE5)
 [![Apple Metal 3.1 RT](https://img.shields.io/badge/Apple%20Silicon-Metal%203.1%20HW%20RT-000000.svg)](agentrender/native/kernels.metal)
 [![Protocols](https://img.shields.io/badge/Protocols-MCP%20%7C%20REST%20%7C%20OpenAI%20%7C%20Claude%20%7C%20Gemini-10B981.svg)](agentrender/harnesses.py)
 
-*面向自主 AI Agent 的通用 3D 渲染加速引擎 — 消费级显卡即可获得 **`12.9 ms`** 原生 Metal 硬件光追构图预览（`78.6×`）、**`3.4× – 21.7×`** 1080p 满预算局部编辑提速（`0.81s` / `61.3 dB` / SSIM `0.9998`），以及对比匹配持久 GPU 基线的 **`2.8× – 5.0×`** 11 步端到端工作流加速。*
+*面向自主 AI Agent 的通用双引擎 3D 渲染加速框架（**Blender 4.5 + Unreal Engine 5.9 + Apple Metal 3.1**）— 消费级显卡即可获得 **`12.9 ms`** 原生 Metal 硬件光追构图预览（`78.6×`）、**`3.4× – 21.7×`** Blender 1080p 满预算局部编辑提速（`0.81s` / `61.3 dB`），以及经独立复审验证的 UE 5.9 同档位无损全帧 **`2.28×–2.34×`**（最大通道差 `0`）、同像素 16 机位多视角 **`4.17×`** 与 1080p 视频 **`3.53×–6.08×`** 加速。*
 
 [60 秒快速上手](#-60-秒快速上手) • [视觉对比与残差图](#-视觉保真度对比含-6-残差热力图) • [权威基准评测](#-严谨基准评测apple-m5--16-gb) • [AI 框架接入](#-ai-agent-框架接入) • [适用边界与路线图](#-适用范围诚实边界与路线图) • [学术引用](#-学术引用)
 
@@ -22,9 +23,16 @@
 
 ---
 
-## 视觉保真度对比（含 6× 残差热力图）
+## 宣传视频与视觉保真度对比
 
-> **1080p 实拍宣传视频**：[`comparison_gallery/promo_demo.mp4`](comparison_gallery/promo_demo.mp4)（18 秒 1080p30 H.264 — 100% 采用真实渲染帧与实测计时）
+<p align="center">
+  <a href="comparison_gallery/promo_demo.mp4">
+    <img src="assets/promo_poster.png" alt="点击观看 AgentRender v5.2 双引擎宣传视频（22秒 1080p30 H.264）" width="100%" />
+  </a>
+</p>
+
+> **点击播放 22 秒 1080p30 双引擎宣传视频**：[`comparison_gallery/promo_demo.mp4`](comparison_gallery/promo_demo.mp4)（`6.72 MB`，100% 真实 Blender 4.5 + Unreal Engine 5.9 实机渲染帧与实测计时）  
+> **点击播放 UE 5.9 48 帧写实暗棚左右分屏视频**：[`comparison_gallery/v5_UE5_Photoreal_SideBySide_1080p.mp4`](comparison_gallery/v5_UE5_Photoreal_SideBySide_1080p.mp4)（`5.21× vs Persist`，`47.9 dB / SSIM 0.9984`，全部点光源动态阴影完整同步）
 
 **1,071 物体哥特教堂森林（`S5_Mega_CathedralForest`，1080p @ 64 spp，单向正向编辑）：**
 匹配基线 `M0_PersistGPU`：**17.52s**（冷启动 `M0_Cold`：22.81s）→ `AgentRender-Strict`（100% 原生分辨率、64 spp、12 次反弹）：**0.81s（vs 持久 GPU `21.68×` / vs 冷启动 `28.22×`）** — 整图 **61.30 dB**、16px 接缝带 **56.14 dB**、11×11 滑窗 SSIM **0.9998**。
@@ -188,18 +196,22 @@ agentrender api --port 8090 --daemon-port 9912
 | `V1_StaticCam_RoundTrip_StressLab` | 48.55s / 69.20s | **23.26s** (`video_temporal_roi`) | **2.09×** *(vs Cold 2.97×)* | **37.06 dB** (`0.9889`) | **12.46s** (`video_temporal_roi`) | **3.90×** *(vs Cold 5.56×)* | 34.46 dB (`0.9678`) |
 | `V2_MovingCam_Dolly_StressLab` | 47.89s / 68.60s | 50.92s (`video_opt`) | 0.94× *(vs Cold 1.35×)* | **42.31 dB** (`0.9932`) | **15.38s** (`video_hybrid_metal`) | **3.11×** *(vs Cold 4.46×)* | 33.87 dB (`0.9569`) |
 
-### 5. Unreal Engine 5.9 常驻离屏 Metal GPU 加速后端（`v0.5.0-ue`，Apple M5）
+### 5. Unreal Engine 5.9 Editor 单用户技术预览（`v5.2.0`，Apple M5 — 审后复核版）
 
-以下全部 UE 5.9 实测数据均直接来自 [`benchmark_suite/v5_ue5_audited_results/ue5_audit_results.json`](benchmark_suite/v5_ue5_audited_results/ue5_audit_results.json)（`/Game/RelicShrine/RelicShrineMap`，130 个 Actor），基于 **UE 5.9 常驻离屏 Metal GPU 守护进程**（`agentrender/backends/ue_daemon.py`）、**零 NumPy 纯 `ctypes` Apple Metal 3.1 原生桥接**、**经 78.94 dB 验证的 Reverse-Z 非对称子视锥体局部裁剪（Sub-Frustum Dirty-ROI）** 以及 **`t.MaxFPS 300` 低延迟离屏 Slate 调度**（全部 3 项实时 P0 探针通过）：
+以下全部 UE 5.9 实测数据均直接来自 [`benchmark_suite/v5_ue5_audited_results/ue5_v52_audited_results.json`](benchmark_suite/v5_ue5_audited_results/ue5_v52_audited_results.json)（可由 `benchmark_suite/run_ue5_v52_audited_suite.py` 一键复现），基于**常驻离屏 UE 5.9 Editor 守护进程**（`agentrender/backends/ue_daemon.py`）、**C++ 插件直读绕过 UE 中间 PNG 导出**（`ue5_plugin/AgentRenderUE5`）、**RHI 双缓冲排队（`FRHIGPUTextureReadback`）**、**POSIX 共享内存传输（`output_format="shm"`）**以及**阴影锥射线近似 ROI**（全部 4 项实时 P0 探针通过，含 SHM 回退合同；单帧冷启动 CLI = `31.04 s`，不做乘法外推）：
 
-| UE 5.9 评测任务 | `UE_M0_PersistGPU` / `UE_M0_ColdCLI` | `AgentRender-UE5` | **加速比 (`vs Persist` / `vs Cold`)** | **整图 PSNR / 16px 接缝 PSNR (11×11 SSIM)** |
-| :--- | ---: | ---: | :---: | :--- |
-| **1080p `Strict` 子视锥体 ROI** (`1920×1080`) | 95.26 ms / 26,872.8 ms | **25.79 ms** *(256×256 RT)* | **3.69×** / **1,042.0×** | **53.21 dB** / **42.83 dB** (`0.9998`) |
-| **4K UHD `Strict` 子视锥体 ROI** (`3840×2160`) | 315.23 ms / 26,872.8 ms | **52.04 ms** *(512×512 RT)* | **6.06×** / **516.4×** | **55.77 dB** / **42.29 dB** (`0.9999`) |
-| **1080p 24 帧视频 `TemporalROI`** (`render_video`) | 2,824.8 ms (`8.5 FPS`) / 644.9s | **554.0 ms (`43.32 FPS`)** | **5.10×** / **1,164.0×** | **均值 56.38 dB** / 最低 `53.08 dB` (`0.9999`) |
-| **1080p `Fast` 72% Nyquist + Metal CAS** | 95.26 ms / 26,872.8 ms | **71.04 ms** | **1.34×** / **378.3×** | **43.49 dB** (`0.9957`) |
-| **1080p 构图预览** (`480×270 → 1080p Metal`) | 95.26 ms / 26,872.8 ms | **32.71 ms** | **2.91×** / **821.5×** | *(预览档)* |
-| **11 步真实 UE5 AI Agent 完整工作流** (`1080p`) | 2.19s / 295.6s | **0.46s** | **4.80×** / **13.7×** *(含冷启动)* | **99.99 dB** (`1.0000`) |
+- **同档位随机交错 1080p 全帧 PNG（每档 7 次随机顺序，同相机同场景）**：
+  - `Tier 0 UE export_render_target`（基线）：`107.96 ms`（`P95 120.33 ms`，`1.00×`）
+  - **`Tier 0 插件回读 + 8 核并行 PNG`** *(与基线完全相同的 Tier 0 `ShowFlags`)*：**`47.32 ms`**（**`2.28×`**，**RGB 最大通道差 = `0`**，逐像素完全一致）
+  - **`Tier 1 Strict`**：**`46.06 ms`**（**`2.34×`**，**RGB 最大通道差 = `0`**，逐像素完全一致）
+- **同分辨率同档位 16 机位多视角（`16 × 480×270`，相同像素量与 Tier 0 `ShowFlags`）**：`1,137.6 ms`（`71.1 ms/视角`）→ **`273.0 ms`（`17.06 ms/视角`，`4.17×`）**。
+
+| 可见编辑验证场景（UE 5.9） | 可见变化像素 (`>20/255`) | 旧图复用 PSNR | 1080p `Strict` 编辑 (`vs Persist`, `ROI 命中`) | 编辑 PSNR / 11×11 SSIM | 1080p 视频 (`vs Persist`) | 视频旧图 → `AR` 均值 / 最低 PSNR |
+| :--- | ---: | :---: | :---: | :---: | :---: | :---: |
+| **`UE_S2_IndoorGallery`** | 66,610 px | 21.24 dB | **39.9 ms** (**2.28×**, `0/3` 升级全帧) | **99.99 dB** / **1.0000** | **40.7 FPS** (**3.53×**, 24 帧) | 21.4 → **83.5 / 43.4 dB** |
+| **`UE_S3_OutdoorSunset`** | 89,380 px | 20.04 dB | **69.3 ms** (**3.99×**, `3/3` ROI) | **43.02 dB** / **0.9972** | **25.0 FPS** (**6.08×**, 24 帧) | 20.6 → **36.9 / 30.6 dB** |
+| **`UE_S4_MegaStressCity`** *(461 actors)* | 65,221 px | 21.56 dB | **91.5 ms** (**2.43×**, `0/3` 升级全帧) | **99.99 dB** / **1.0000** | **23.2 FPS** (**4.75×**, 24 帧) | 21.5 → **97.6 / 42.5 dB** |
+| **`UE_S5_PhotorealStudio`** | 165,871 px | 20.65 dB | **106.1 ms** (**2.83×**, `0/3` 升级全帧) | **99.99 dB** / **1.0000** | **15.9 FPS** (**5.21×**, 48 帧) | 18.4 → **47.9 / 46.3 dB** |
 
 ![Unreal Engine 5.9 1080p Strict Sub-Frustum ROI 对比图](comparison_gallery/v5_compare_UE5_RelicShrine_1080p_StrictROI.png)
 

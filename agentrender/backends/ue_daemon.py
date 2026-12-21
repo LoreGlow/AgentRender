@@ -12,10 +12,12 @@ inside a persistent offscreen Unreal Engine 5.9 Metal GPU process (`UnrealEditor
   3. Zero-Pixel 3D Spatial & Line-Trace Occlusion Verification (`< 0.4 ms`).
   4. Authoritative Server-Side Cache Validator + `OUT_DIR` Path Sandbox + `Strict` vs `Fast` Split.
 """
+import concurrent.futures
 import ctypes
 import hashlib
 import json
 import math
+from multiprocessing import shared_memory as _shm
 import os
 import queue
 import resource
@@ -84,6 +86,14 @@ class _UEPureCtypesMetalBridge:
                 ]
                 lib.ar_load_png_rgba8.restype = ctypes.c_int
 
+                lib.ar_save_png_rgba8.argtypes = [
+                    ctypes.c_char_p,
+                    ctypes.POINTER(ctypes.c_uint8),
+                    ctypes.c_uint32,
+                    ctypes.c_uint32,
+                ]
+                lib.ar_save_png_rgba8.restype = ctypes.c_int
+
                 lib.ar_metal_roi_composite_file.argtypes = [
                     ctypes.POINTER(ctypes.c_uint8),
                     ctypes.c_uint32,
@@ -100,6 +110,24 @@ class _UEPureCtypesMetalBridge:
                 ]
                 lib.ar_metal_roi_composite_file.restype = ctypes.c_int
 
+                lib.ar_metal_roi_composite_rgba8.argtypes = [
+                    ctypes.POINTER(ctypes.c_uint8),
+                    ctypes.c_uint32,
+                    ctypes.c_uint32,
+                    ctypes.POINTER(ctypes.c_uint8),
+                    ctypes.c_uint32,
+                    ctypes.c_uint32,
+                    ctypes.c_char_p,
+                    ctypes.c_float,
+                    ctypes.c_float,
+                    ctypes.c_float,
+                    ctypes.c_float,
+                    ctypes.c_uint32,
+                    ctypes.c_uint32,
+                    ctypes.c_int,
+                ]
+                lib.ar_metal_roi_composite_rgba8.restype = ctypes.c_int
+
                 lib.ar_metal_lanczos3_upsample_file.argtypes = [
                     ctypes.c_char_p,
                     ctypes.c_char_p,
@@ -109,6 +137,20 @@ class _UEPureCtypesMetalBridge:
                     ctypes.POINTER(ctypes.c_uint8),
                 ]
                 lib.ar_metal_lanczos3_upsample_file.restype = ctypes.c_int
+
+                lib.ar_metal_lanczos3_upsample_rgba8.argtypes = [
+                    ctypes.POINTER(ctypes.c_uint8),
+                    ctypes.c_uint32,
+                    ctypes.c_uint32,
+                    ctypes.c_char_p,
+                    ctypes.c_uint32,
+                    ctypes.c_uint32,
+                    ctypes.c_float,
+                    ctypes.POINTER(ctypes.c_uint8),
+                ]
+                lib.ar_metal_lanczos3_upsample_rgba8.restype = ctypes.c_int
+
+                self._buf_pool = {}
 
                 if lib.ar_metal_init(metallib_path.encode("utf-8")) == 0:
                     self._lib = lib
@@ -154,6 +196,63 @@ class _UEPureCtypesMetalBridge:
             raise RuntimeError(f"ar_metal_roi_composite_file failed ({rc})")
         return base
 
+    def get_scratch_rgba8(self, w: int, h: int) -> _RawRGBA8Buffer:
+        key = (int(w), int(h))
+        b = self._buf_pool.get(key)
+        if b is None:
+            b = _RawRGBA8Buffer((ctypes.c_uint8 * (int(w) * int(h) * 4))(), int(w), int(h))
+            self._buf_pool[key] = b
+        return b
+
+    def save_png_rgba8(self, path: str, img: _RawRGBA8Buffer) -> None:
+        rc = self._lib.ar_save_png_rgba8(path.encode("utf-8"), img.buf, ctypes.c_uint32(img.w), ctypes.c_uint32(img.h))
+        if rc != 0:
+            raise RuntimeError(f"ar_save_png_rgba8 failed ({rc}) on {path}")
+
+    def roi_composite_rgba8_inplace(self, base: _RawRGBA8Buffer, patch: _RawRGBA8Buffer, out_path: str, roi, inset: int = 2, feather: int = 10, compensate_spillover: bool = True) -> _RawRGBA8Buffer:
+        out_b = out_path.encode("utf-8") if out_path else b""
+        rc = self._lib.ar_metal_roi_composite_rgba8(
+            base.buf,
+            ctypes.c_uint32(base.w),
+            ctypes.c_uint32(base.h),
+            patch.buf,
+            ctypes.c_uint32(patch.w),
+            ctypes.c_uint32(patch.h),
+            out_b,
+            ctypes.c_float(float(roi[0])),
+            ctypes.c_float(float(roi[1])),
+            ctypes.c_float(float(roi[2])),
+            ctypes.c_float(float(roi[3])),
+            ctypes.c_uint32(int(inset)),
+            ctypes.c_uint32(int(feather)),
+            ctypes.c_int(1 if compensate_spillover else 0),
+        )
+        if rc != 0:
+            raise RuntimeError(f"ar_metal_roi_composite_rgba8 failed ({rc})")
+        return base
+
+    def lanczos3_upsample_rgba8(self, src: _RawRGBA8Buffer, out_path: str, w: int, h: int, sharpness: float = 0.07, return_array: bool = False):
+        if return_array:
+            buf = (ctypes.c_uint8 * (w * h * 4))()
+            ptr = buf
+        else:
+            buf = None
+            ptr = ctypes.POINTER(ctypes.c_uint8)()
+        out_b = out_path.encode("utf-8") if out_path else b""
+        rc = self._lib.ar_metal_lanczos3_upsample_rgba8(
+            src.buf,
+            ctypes.c_uint32(src.w),
+            ctypes.c_uint32(src.h),
+            out_b,
+            ctypes.c_uint32(int(w)),
+            ctypes.c_uint32(int(h)),
+            ctypes.c_float(float(sharpness)),
+            ptr,
+        )
+        if rc != 0:
+            raise RuntimeError(f"ar_metal_lanczos3_upsample_rgba8 failed ({rc})")
+        return _RawRGBA8Buffer(buf, w, h) if return_array else None
+
     def lanczos3_upsample_file(self, in_path: str, out_path: str, w: int, h: int, sharpness: float = 0.07, return_array: bool = False):
         if return_array:
             buf = (ctypes.c_uint8 * (w * h * 4))()
@@ -175,6 +274,21 @@ class _UEPureCtypesMetalBridge:
 
 
 METAL_ACC = _UEPureCtypesMetalBridge()
+HAS_CPP_ZEROCOPY = hasattr(unreal, "AgentRenderBPLibrary")
+
+
+def _cpp_capture_to_rgba8(comp, w: int, h: int) -> _RawRGBA8Buffer:
+    """Zero-disk unified-memory UE5 C++ ReadPixels directly into reusable RGBA8 ctypes buffer."""
+    scratch = METAL_ACC.get_scratch_rgba8(w, h)
+    ok = unreal.AgentRenderBPLibrary.capture_and_read_to_ptr(
+        comp,
+        ctypes.addressof(scratch.buf),
+        w * h * 4,
+        True,
+    )
+    if not ok:
+        raise RuntimeError(f"AgentRenderBPLibrary.capture_and_read_to_ptr failed for {w}x{h}")
+    return scratch
 
 HOST = os.environ.get("AR_UE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("AR_UE_PORT", "9922"))
@@ -209,7 +323,41 @@ STATE = {
     "global_dirty": True,
     "roi_bucket_size": (0, 0),
     "tick_handle": None,
+    "shm_block": None,
+    "shm_size": 0,
+    "shm_rev": 0,
 }
+
+
+def _publish_to_shm(img: _RawRGBA8Buffer) -> tuple:
+    """Cross-process POSIX Shared Memory transport for AI Agents / VLMs."""
+    need = img.w * img.h * 4
+    if STATE["shm_block"] is not None and STATE["shm_size"] < need:
+        try:
+            STATE["shm_block"].close()
+            STATE["shm_block"].unlink()
+        except Exception:
+            pass
+        STATE["shm_block"] = None
+        STATE["shm_size"] = 0
+    if STATE["shm_block"] is None:
+        shm_name = f"ar_ue_shm_{os.getpid()}"
+        try:
+            old = _shm.SharedMemory(name=shm_name)
+            old.close()
+            old.unlink()
+        except FileNotFoundError:
+            pass
+        STATE["shm_block"] = _shm.SharedMemory(name=shm_name, create=True, size=max(need, 1920 * 1080 * 4))
+        STATE["shm_size"] = STATE["shm_block"].size
+    STATE["shm_block"].buf[:need] = memoryview(img.buf).cast("B")
+    STATE["shm_rev"] += 1
+    return STATE["shm_block"].name, STATE["shm_rev"]
+
+
+def _set_show_flags_tier(comp, tier: int):
+    if HAS_CPP_ZEROCOPY and hasattr(unreal.AgentRenderBPLibrary, "configure_ai_native_show_flags"):
+        unreal.AgentRenderBPLibrary.configure_ai_native_show_flags(comp, int(tier))
 
 
 def get_peak_rss_mb() -> float:
@@ -245,8 +393,8 @@ def _find_actor_by_name(name: str):
     return None
 
 
-def _get_or_create_rt(w: int, h: int):
-    key = (int(w), int(h))
+def _get_or_create_rt(w: int, h: int, slot: int = 0):
+    key = (int(w), int(h), int(slot))
     rt = STATE["rt_pool"].get(key)
     if rt is None:
         rt = unreal.RenderingLibrary.create_render_target2d(
@@ -277,7 +425,7 @@ def _ensure_capture_rig():
     cap = sub.spawn_actor_from_class(
         unreal.SceneCapture2D,
         unreal.Vector(*STATE["cam_loc"]),
-        unreal.Rotator(*STATE["cam_rot"]),
+        unreal.Rotator(pitch=STATE["cam_rot"][0], yaw=STATE["cam_rot"][1], roll=STATE["cam_rot"][2]),
     )
     cap.set_actor_label("_AR_UE_SceneCapture")
     comp = cap.capture_component2d
@@ -286,12 +434,17 @@ def _ensure_capture_rig():
     comp.capture_on_movement = False
     comp.fov_angle = float(STATE["fov_h_deg"])
 
-    # Lock deterministic exposure & disable screen-space vignette so sub-frustum ROI matches full frame!
+    # Lock deterministic EV100 exposure & tame bloom so all scenes have crisp cinematic contrast
+    comp.post_process_blend_weight = 1.0
     pp = comp.post_process_settings
     pp.override_auto_exposure_min_brightness = True
     pp.override_auto_exposure_max_brightness = True
     pp.auto_exposure_min_brightness = 1.0
     pp.auto_exposure_max_brightness = 1.0
+    pp.override_auto_exposure_bias = True
+    pp.auto_exposure_bias = -2.2
+    pp.override_bloom_intensity = True
+    pp.bloom_intensity = 0.20
     pp.override_vignette_intensity = True
     pp.vignette_intensity = 0.0
     comp.post_process_settings = pp
@@ -313,7 +466,7 @@ def _ensure_capture_rig():
 def _sync_camera_transform():
     cap = _ensure_capture_rig()
     cap.set_actor_location(unreal.Vector(*STATE["cam_loc"]), False, False)
-    cap.set_actor_rotation(unreal.Rotator(*STATE["cam_rot"]), False)
+    cap.set_actor_rotation(unreal.Rotator(pitch=STATE["cam_rot"][0], yaw=STATE["cam_rot"][1], roll=STATE["cam_rot"][2]), False)
     cap.capture_component2d.fov_angle = float(STATE["fov_h_deg"])
 
 
@@ -349,14 +502,19 @@ def _world_point_to_uvz(pt, w: int, h: int):
     return (u, v, vz)
 
 
-def _make_ue_subfrustum_matrix(fov_h_deg: float, w: int, h: int, u0: float, v0: float, u1: float, v1: float, z_near: float = 10.0):
-    """Verified 78.94 dB exact UE5 Reverse-Z Asymmetric Sub-Frustum Projection Matrix."""
+def _make_ue_subfrustum_matrix(
+    fov_h_deg: float, w: int, h: int, u0: float, v0: float, u1: float, v1: float,
+    z_near: float = 10.0, jitter_px: tuple = (0.0, 0.0),
+):
+    """Verified 78.94 dB exact UE5 Reverse-Z Asymmetric Sub-Frustum Projection Matrix (with optional sub-pixel Halton jitter)."""
     half_w = math.tan(math.radians(fov_h_deg * 0.5))
     half_h = half_w * (float(h) / float(w))
-    left = (2.0 * u0 - 1.0) * half_w
-    right = (2.0 * u1 - 1.0) * half_w
-    bottom = (2.0 * v0 - 1.0) * half_h
-    top = (2.0 * v1 - 1.0) * half_h
+    du = float(jitter_px[0]) / float(w)
+    dv = float(jitter_px[1]) / float(h)
+    left = (2.0 * (u0 + du) - 1.0) * half_w
+    right = (2.0 * (u1 + du) - 1.0) * half_w
+    bottom = (2.0 * (v0 + dv) - 1.0) * half_h
+    top = (2.0 * (v1 + dv) - 1.0) * half_h
     sx = 2.0 / (right - left)
     sy = 2.0 / (top - bottom)
     ox = (left + right) / (left - right)
@@ -367,6 +525,18 @@ def _make_ue_subfrustum_matrix(fov_h_deg: float, w: int, h: int, u0: float, v0: 
         z_plane=unreal.Plane(ox, oy, 0.0, 1.0),
         w_plane=unreal.Plane(0.0, 0.0, z_near, 0.0),
     )
+
+
+_HALTON_8 = (
+    (0.0, 0.0),
+    (-0.25, 0.1667),
+    (0.25, -0.1667),
+    (-0.375, -0.3889),
+    (0.125, 0.2778),
+    (-0.125, -0.0556),
+    (0.375, 0.3889),
+    (-0.4375, 0.0556),
+)
 
 
 def _get_actor_bbox_dict(actor):
@@ -381,15 +551,81 @@ def _project_actor_roi(actor, w: int, h: int, pad: float = 0.05):
     orig, ext = actor.get_actor_bounds(False)
     u_min, v_min, u_max, v_max = 1.0, 1.0, 0.0, 0.0
     found = False
+    top_corners = []
     for sx in (-1.0, 1.0):
         for sy in (-1.0, 1.0):
             for sz in (-1.0, 1.0):
                 pt = (orig.x + sx * ext.x, orig.y + sy * ext.y, orig.z + sz * ext.z)
+                if sz > 0:
+                    top_corners.append(pt)
                 proj = _world_point_to_uvz(pt, w, h)
                 if proj is not None:
                     u_min = min(u_min, proj[0]); u_max = max(u_max, proj[0])
                     v_min = min(v_min, proj[1]); v_max = max(v_max, proj[1])
                     found = True
+
+    # Exact Light Shadow-Cone ROI expansion (DirectionalLight + PointLight + SpotLight via UE5 3D line-trace!)
+    world = _get_world()
+    ground_z = min(0.0, orig.z - ext.z)
+    ctr_pt = (float(orig.x), float(orig.y), float(orig.z))
+    ignore_actors = [actor] + ([STATE["cap_actor"]] if STATE["cap_actor"] else [])
+    sample_pts = [ctr_pt] + top_corners
+
+    for a in _get_actor_sub().get_all_level_actors():
+        cname = a.get_class().get_name()
+        if cname == "DirectionalLight":
+            fwd = a.get_actor_forward_vector()
+            if fwd.z < -0.08:
+                for tc in top_corners:
+                    t_hit = (ground_z - tc[2]) / fwd.z
+                    if 0.0 < t_hit < 700.0:
+                        sp = (tc[0] + fwd.x * t_hit, tc[1] + fwd.y * t_hit, ground_z)
+                        proj = _world_point_to_uvz(sp, w, h)
+                        if proj is not None:
+                            u_min = min(u_min, proj[0]); u_max = max(u_max, proj[0])
+                            v_min = min(v_min, proj[1]); v_max = max(v_max, proj[1])
+                            found = True
+        elif cname in ("PointLight", "SpotLight"):
+            lc = a.get_component_by_class(unreal.PointLightComponent)
+            if lc is None:
+                continue
+            l_loc = a.get_actor_location()
+            rad = float(getattr(lc, "attenuation_radius", 1200.0))
+            ldx, ldy, ldz = ctr_pt[0] - l_loc.x, ctr_pt[1] - l_loc.y, ctr_pt[2] - l_loc.z
+            dist = math.sqrt(ldx * ldx + ldy * ldy + ldz * ldz)
+            if dist < 1.0 or dist > rad:
+                continue
+            for sp_pt in sample_pts:
+                rx, ry, rz = sp_pt[0] - l_loc.x, sp_pt[1] - l_loc.y, sp_pt[2] - l_loc.z
+                rlen = math.sqrt(rx * rx + ry * ry + rz * rz)
+                if rlen < 1.0:
+                    continue
+                ux, uy, uz = rx / rlen, ry / rlen, rz / rlen
+                reach = min(rad - rlen, 520.0)
+                if reach <= 10.0:
+                    continue
+                end_pt = unreal.Vector(sp_pt[0] + ux * reach, sp_pt[1] + uy * reach, sp_pt[2] + uz * reach)
+                hit = unreal.SystemLibrary.line_trace_single(
+                    world,
+                    unreal.Vector(sp_pt[0], sp_pt[1], sp_pt[2]),
+                    end_pt,
+                    unreal.TraceTypeQuery.TRACE_TYPE_QUERY1,
+                    False,
+                    ignore_actors,
+                    unreal.DrawDebugTrace.NONE,
+                    True,
+                )
+                if hit:
+                    ht = hit.to_tuple()
+                    # HitResult tuple index 4 is impact_point (unreal.Vector)
+                    hp = ht[4] if len(ht) > 4 else None
+                    if hp is not None:
+                        proj = _world_point_to_uvz((float(hp.x), float(hp.y), float(hp.z)), w, h)
+                        if proj is not None:
+                            u_min = min(u_min, proj[0]); u_max = max(u_max, proj[0])
+                            v_min = min(v_min, proj[1]); v_max = max(v_max, proj[1])
+                            found = True
+
     if not found:
         return None
     u_min = max(0.0, u_min - pad)
@@ -483,41 +719,65 @@ def _validate_still_cache(w: int, h: int, quality_mode: str):
     return True, "valid"
 
 
-def _capture_full_frame(w: int, h: int, out_path: str, quality_mode: str) -> dict:
+def _capture_full_frame(w: int, h: int, out_path: str, quality_mode: str, output_format: str = "png", force_show_flags_tier=None) -> dict:
     cap = _ensure_capture_rig()
     _sync_camera_transform()
     comp = cap.capture_component2d
     comp.use_custom_projection_matrix = False
     world = _get_world()
 
-    use_nyquist = (quality_mode == "fast" and METAL_ACC is not None and METAL_ACC.available and w >= 960 and h >= 540)
+    # Tier 0 = Matched human-viewport; Tier 1 = Strict AI-Native; Tier 2 = Turbo AI-Fast
+    sf_tier = int(force_show_flags_tier) if force_show_flags_tier is not None else (2 if quality_mode == "turbo" else 1)
+    _set_show_flags_tier(comp, sf_tier)
+
+    use_nyquist = (quality_mode in ("fast", "turbo") and METAL_ACC is not None and METAL_ACC.available and w >= 960 and h >= 540)
+    write_path = "" if output_format in ("memory", "shm") else out_path
     if use_nyquist:
-        scale = 0.72 if w >= 1920 else 0.78
+        scale = 0.65 if quality_mode == "turbo" else (0.72 if w >= 1920 else 0.78)
         rw = max(64, (int(round(w * scale)) // 2) * 2)
         rh = max(64, (int(round(h * scale)) // 2) * 2)
         rt = _get_or_create_rt(rw, rh)
         comp.texture_target = rt
-        comp.capture_scene()
-        tmp_name = f"_ue_nyq_{os.path.basename(out_path)}"
-        tmp_path = os.path.join(SHM_DIR, tmp_name)
-        unreal.RenderingLibrary.export_render_target(world, rt, SHM_DIR, tmp_name)
-        arr_u8 = METAL_ACC.lanczos3_upsample_file(tmp_path, out_path, w, h, sharpness=0.07, return_array=True)
-        try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
+        if HAS_CPP_ZEROCOPY:
+            src_buf = _cpp_capture_to_rgba8(comp, rw, rh)
+            arr_u8 = METAL_ACC.lanczos3_upsample_rgba8(src_buf, write_path, w, h, sharpness=0.07, return_array=True)
+        else:
+            comp.capture_scene()
+            tmp_name = f"_ue_nyq_{os.path.basename(out_path)}"
+            tmp_path = os.path.join(SHM_DIR, tmp_name)
+            unreal.RenderingLibrary.export_render_target(world, rt, SHM_DIR, tmp_name)
+            arr_u8 = METAL_ACC.lanczos3_upsample_file(tmp_path, write_path, w, h, sharpness=0.07, return_array=True)
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
         internal_res = f"{rw}x{rh}"
     else:
         rt = _get_or_create_rt(w, h)
         comp.texture_target = rt
-        comp.capture_scene()
-        out_dir = os.path.dirname(out_path)
-        out_name = os.path.basename(out_path)
-        unreal.RenderingLibrary.export_render_target(world, rt, out_dir, out_name)
-        arr_u8 = METAL_ACC.load_png_rgba8(out_path) if (METAL_ACC and METAL_ACC.available) else None
+        if HAS_CPP_ZEROCOPY and METAL_ACC and METAL_ACC.available:
+            arr_u8 = _cpp_capture_to_rgba8(comp, w, h)
+            if write_path:
+                METAL_ACC.save_png_rgba8(write_path, arr_u8)
+        else:
+            comp.capture_scene()
+            out_dir = os.path.dirname(out_path)
+            out_name = os.path.basename(out_path)
+            unreal.RenderingLibrary.export_render_target(world, rt, out_dir, out_name)
+            arr_u8 = METAL_ACC.load_png_rgba8(out_path) if (METAL_ACC and METAL_ACC.available) else None
         internal_res = f"{w}x{h}"
 
-    nbytes = _verify_output(out_path, w, h)
+    shm_name = None
+    shm_rev = None
+    if output_format == "shm":
+        if arr_u8 is None:
+            raise RuntimeError("SHM output requested but RGBA8 buffer is unavailable.")
+        shm_name, shm_rev = _publish_to_shm(arr_u8)
+        nbytes = w * h * 4
+    elif output_format == "memory":
+        nbytes = w * h * 4
+    else:
+        nbytes = _verify_output(out_path, w, h)
     STATE["still_cache"] = {
         "rgba8": arr_u8.copy() if arr_u8 is not None else None,
         "w": w,
@@ -531,7 +791,11 @@ def _capture_full_frame(w: int, h: int, out_path: str, quality_mode: str) -> dic
     STATE["dirty_objects"].clear()
     STATE["dirty_pre_rois"].clear()
     STATE["global_dirty"] = False
-    return {"bytes": nbytes, "internal_res": internal_res, "peak_rss_mb": get_peak_rss_mb()}
+    res_meta = {"bytes": nbytes, "internal_res": internal_res, "show_flags_tier": sf_tier, "output_format": output_format, "peak_rss_mb": get_peak_rss_mb()}
+    if shm_name:
+        res_meta["shm_name"] = shm_name
+        res_meta["shm_rev"] = shm_rev
+    return res_meta
 
 
 def handle_request(req: dict) -> dict:
@@ -542,11 +806,13 @@ def handle_request(req: dict) -> dict:
     if op == "ping":
         return {
             "ok": True,
-            "version": "5.0.0",
+            "version": "5.2.0",
             "backend": "unreal_engine_5.9",
             "world": _get_world().get_name(),
             "objects": len(_get_actor_sub().get_all_level_actors()),
             "metal_native": bool(METAL_ACC and METAL_ACC.available),
+            "cpp_plugin_readback": bool(HAS_CPP_ZEROCOPY),
+            "cpp_zerocopy": bool(HAS_CPP_ZEROCOPY),
             "peak_rss_mb": get_peak_rss_mb(),
             "ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
@@ -751,35 +1017,44 @@ def handle_request(req: dict) -> dict:
         out_path = _safe_resolve_output_path(fname)
 
         if mode in ("workbench", "metal_rt", "ue_preview"):
-            # Ultra-fast 480x270 preview upscaled via Metal Lanczos3 to exact (w, h) (~18-22 ms!)
+            # Ultra-fast 480x270 Tier-2 Turbo preview upscaled via Metal Lanczos3 (~6-10 ms!)
             pw, ph = min(w, 480), min(h, 270)
             cap = _ensure_capture_rig()
             _sync_camera_transform()
             comp = cap.capture_component2d
             comp.use_custom_projection_matrix = False
+            _set_show_flags_tier(comp, 2)
             rt = _get_or_create_rt(pw, ph)
             comp.texture_target = rt
-            comp.capture_scene()
-            if METAL_ACC and METAL_ACC.available and (pw != w or ph != h):
-                tmp_n = f"_ue_prev_{os.path.basename(out_path)}"
-                tmp_p = os.path.join(SHM_DIR, tmp_n)
-                unreal.RenderingLibrary.export_render_target(_get_world(), rt, SHM_DIR, tmp_n)
-                METAL_ACC.lanczos3_upsample_file(tmp_p, out_path, w, h, sharpness=0.05, return_array=False)
-                try:
-                    os.remove(tmp_p)
-                except OSError:
-                    pass
+            if HAS_CPP_ZEROCOPY and METAL_ACC and METAL_ACC.available:
+                src_buf = _cpp_capture_to_rgba8(comp, pw, ph)
+                if pw != w or ph != h:
+                    METAL_ACC.lanczos3_upsample_rgba8(src_buf, out_path, w, h, sharpness=0.05, return_array=False)
+                else:
+                    METAL_ACC.save_png_rgba8(out_path, src_buf)
             else:
-                unreal.RenderingLibrary.export_render_target(_get_world(), rt, os.path.dirname(out_path), os.path.basename(out_path))
+                comp.capture_scene()
+                if METAL_ACC and METAL_ACC.available and (pw != w or ph != h):
+                    tmp_n = f"_ue_prev_{os.path.basename(out_path)}"
+                    tmp_p = os.path.join(SHM_DIR, tmp_n)
+                    unreal.RenderingLibrary.export_render_target(_get_world(), rt, SHM_DIR, tmp_n)
+                    METAL_ACC.lanczos3_upsample_file(tmp_p, out_path, w, h, sharpness=0.05, return_array=False)
+                    try:
+                        os.remove(tmp_p)
+                    except OSError:
+                        pass
+                else:
+                    unreal.RenderingLibrary.export_render_target(_get_world(), rt, os.path.dirname(out_path), os.path.basename(out_path))
             nbytes = _verify_output(out_path, w, h)
             return {"ok": True, "mode": mode, "backend": "unreal_engine_5.9", "path": out_path, "res": f"{w}x{h}", "bytes": nbytes, "ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 
         if mode in ("ue_baseline", "cycles_baseline", "cycles_persist_baseline"):
-            # Matched persistent UE5 full-frame baseline
+            # Matched persistent UE5 full-frame baseline (Tier 0 = untouched human-viewport ShowFlags!)
             cap = _ensure_capture_rig()
             _sync_camera_transform()
             comp = cap.capture_component2d
             comp.use_custom_projection_matrix = False
+            _set_show_flags_tier(comp, 0)
             rt = _get_or_create_rt(w, h)
             comp.texture_target = rt
             comp.capture_scene()
@@ -787,16 +1062,24 @@ def handle_request(req: dict) -> dict:
             nbytes = _verify_output(out_path, w, h)
             return {"ok": True, "mode": mode, "backend": "unreal_engine_5.9", "path": out_path, "res": f"{w}x{h}", "bytes": nbytes, "peak_rss_mb": get_peak_rss_mb(), "ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 
+        if mode == "ue_tier0_plugin":
+            # Exact matched Tier-0 human-viewport ShowFlags + C++ plugin readback + 8-core Parallel PNG
+            output_format = str(req.get("output_format", "png")).strip().lower()
+            meta = _capture_full_frame(w, h, out_path, quality_mode="strict", output_format=output_format, force_show_flags_tier=0)
+            return {"ok": True, "mode": mode, "quality_mode": "strict", "backend": "unreal_engine_5.9", "path": out_path, "res": f"{w}x{h}", **meta, "ms": round((time.perf_counter() - t0) * 1000.0, 2)}
+
         if mode in ("cycles_opt", "cycles_strict", "ue_opt"):
             qmode = "strict" if mode == "cycles_strict" else quality_mode
-            meta = _capture_full_frame(w, h, out_path, quality_mode=qmode)
+            output_format = str(req.get("output_format", "png")).strip().lower()
+            meta = _capture_full_frame(w, h, out_path, quality_mode=qmode, output_format=output_format)
             return {"ok": True, "mode": mode, "quality_mode": qmode, "backend": "unreal_engine_5.9", "path": out_path, "res": f"{w}x{h}", **meta, "ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 
         if mode in ("cycles_roi", "ue_roi"):
+            output_format = str(req.get("output_format", "png")).strip().lower()
             valid, reason = _validate_still_cache(w, h, quality_mode)
             targets = sorted(set(req.get("objs") or []) | set(STATE["dirty_objects"]))
             if not valid or not targets or not (METAL_ACC and METAL_ACC.available):
-                meta = _capture_full_frame(w, h, out_path, quality_mode=quality_mode)
+                meta = _capture_full_frame(w, h, out_path, quality_mode=quality_mode, output_format=output_format)
                 return {
                     "ok": True,
                     "mode": "cycles_opt",
@@ -824,14 +1107,14 @@ def handle_request(req: dict) -> dict:
                     boxes.append(pre)
 
             if not boxes:
-                meta = _capture_full_frame(w, h, out_path, quality_mode=quality_mode)
+                meta = _capture_full_frame(w, h, out_path, quality_mode=quality_mode, output_format=output_format)
                 return {"ok": True, "mode": "cycles_opt", "roi_promoted_to_full": True, "promotion_reason": "empty_roi_projection", "path": out_path, "res": f"{w}x{h}", **meta, "ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 
             u_raw = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
             roi, sw, sh = _quantize_roi(u_raw, w, h, bucket_px=64)
             area_frac = round((roi[2] - roi[0]) * (roi[3] - roi[1]), 4)
             if area_frac > float(req.get("max_roi_area", 0.48)):
-                meta = _capture_full_frame(w, h, out_path, quality_mode=quality_mode)
+                meta = _capture_full_frame(w, h, out_path, quality_mode=quality_mode, output_format=output_format)
                 return {"ok": True, "mode": "cycles_opt", "roi_promoted_to_full": True, "promotion_reason": f"roi_area_exceeded({area_frac})", "area_fraction": area_frac, "path": out_path, "res": f"{w}x{h}", **meta, "ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 
             # Asymmetric Sub-Frustum Cropped Dirty-ROI Capture on UE 5.9 Metal GPU!
@@ -839,48 +1122,83 @@ def handle_request(req: dict) -> dict:
             cap = _ensure_capture_rig()
             _sync_camera_transform()
             comp = cap.capture_component2d
+            _set_show_flags_tier(comp, 2 if quality_mode == "turbo" else 1)
             rt_sub = _get_or_create_rt(sw, sh)
             comp.texture_target = rt_sub
             comp.use_custom_projection_matrix = True
             comp.custom_projection_matrix = _make_ue_subfrustum_matrix(STATE["fov_h_deg"], w, h, roi[0], roi[1], roi[2], roi[3])
-            comp.capture_scene()
-            t_cap1 = time.perf_counter()
-
-            patch_name = f"_ue_patch_{os.path.basename(out_path)}"
-            patch_path = os.path.join(SHM_DIR, patch_name)
-            unreal.RenderingLibrary.export_render_target(_get_world(), rt_sub, SHM_DIR, patch_name)
-            t_exp1 = time.perf_counter()
 
             backup = STATE["still_cache"]["rgba8"].copy()
-            try:
-                STATE["still_cache"]["rgba8"] = METAL_ACC.roi_composite_inplace(
-                    STATE["still_cache"]["rgba8"],
-                    patch_path,
-                    out_path,
-                    roi,
-                    inset=2,
-                    feather=10,
-                    compensate_spillover=True,
-                )
-                nbytes = _verify_output(out_path, w, h)
-            except Exception as exc:
-                STATE["still_cache"]["rgba8"] = backup
-                return {"ok": False, "error": f"UE ROI composite failed (rolled back): {exc}"}
-            finally:
+            write_path = "" if output_format in ("memory", "shm") else out_path
+            shm_name = None
+            shm_rev = None
+            if HAS_CPP_ZEROCOPY:
+                patch_buf = _cpp_capture_to_rgba8(comp, sw, sh)
+                t_cap1 = time.perf_counter()
+                t_exp1 = t_cap1
                 try:
-                    os.remove(patch_path)
-                except OSError:
-                    pass
+                    STATE["still_cache"]["rgba8"] = METAL_ACC.roi_composite_rgba8_inplace(
+                        STATE["still_cache"]["rgba8"],
+                        patch_buf,
+                        write_path,
+                        roi,
+                        inset=2,
+                        feather=10,
+                        compensate_spillover=True,
+                    )
+                    if output_format == "shm":
+                        shm_name, shm_rev = _publish_to_shm(STATE["still_cache"]["rgba8"])
+                        nbytes = w * h * 4
+                    elif output_format == "memory":
+                        nbytes = w * h * 4
+                    else:
+                        nbytes = _verify_output(out_path, w, h)
+                except Exception as exc:
+                    STATE["still_cache"]["rgba8"] = backup
+                    return {"ok": False, "error": f"UE C++ Readback ROI composite failed (rolled back): {exc}"}
+            else:
+                comp.capture_scene()
+                t_cap1 = time.perf_counter()
+                patch_name = f"_ue_patch_{os.path.basename(out_path)}"
+                patch_path = os.path.join(SHM_DIR, patch_name)
+                unreal.RenderingLibrary.export_render_target(_get_world(), rt_sub, SHM_DIR, patch_name)
+                t_exp1 = time.perf_counter()
+                try:
+                    STATE["still_cache"]["rgba8"] = METAL_ACC.roi_composite_inplace(
+                        STATE["still_cache"]["rgba8"],
+                        patch_path,
+                        write_path,
+                        roi,
+                        inset=2,
+                        feather=10,
+                        compensate_spillover=True,
+                    )
+                    if output_format == "shm":
+                        shm_name, shm_rev = _publish_to_shm(STATE["still_cache"]["rgba8"])
+                        nbytes = w * h * 4
+                    elif output_format == "memory":
+                        nbytes = w * h * 4
+                    else:
+                        nbytes = _verify_output(out_path, w, h)
+                except Exception as exc:
+                    STATE["still_cache"]["rgba8"] = backup
+                    return {"ok": False, "error": f"UE ROI composite failed (rolled back): {exc}"}
+                finally:
+                    try:
+                        os.remove(patch_path)
+                    except OSError:
+                        pass
             t_comp1 = time.perf_counter()
 
             STATE["still_cache"]["path"] = out_path
             STATE["still_cache"]["scene_rev"] = STATE["scene_rev"]
             STATE["dirty_objects"].clear()
             STATE["dirty_pre_rois"].clear()
-            return {
+            resp_roi = {
                 "ok": True,
                 "mode": "cycles_roi",
                 "quality_mode": quality_mode,
+                "output_format": output_format,
                 "roi_promoted_to_full": False,
                 "roi": roi,
                 "sub_rt_res": f"{sw}x{sh}",
@@ -897,6 +1215,10 @@ def handle_request(req: dict) -> dict:
                 },
                 "ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
+            if shm_name:
+                resp_roi["shm_name"] = shm_name
+                resp_roi["shm_rev"] = shm_rev
+            return resp_roi
 
         return {"ok": False, "error": f"Unknown UE render mode: {mode}"}
 
@@ -916,14 +1238,17 @@ def handle_request(req: dict) -> dict:
                 STATE["dirty_pre_rois"][name] = pb
         # Copy-on-Write Dynamic Material Instance isolated to this actor component
         dmi = smc.create_dynamic_material_instance(0)
-        if dmi is not None:
-            if req.get("base_color") is not None:
-                bc = req["base_color"]
-                dmi.set_vector_parameter_value("BaseColor", unreal.LinearColor(float(bc[0]), float(bc[1]), float(bc[2]), 1.0))
-            if req.get("roughness") is not None:
-                dmi.set_scalar_parameter_value("Roughness", float(req["roughness"]))
-            if req.get("metallic") is not None:
-                dmi.set_scalar_parameter_value("Metallic", float(req["metallic"]))
+        if dmi is None:
+            return {"ok": False, "error": f"Failed to create DynamicMaterialInstance on '{name}'."}
+        if req.get("base_color") is not None:
+            bc = req["base_color"]
+            lc = unreal.LinearColor(float(bc[0]), float(bc[1]), float(bc[2]), 1.0)
+            dmi.set_vector_parameter_value("BaseColor", lc)
+            dmi.set_vector_parameter_value("Color", lc)
+        if req.get("roughness") is not None:
+            dmi.set_scalar_parameter_value("Roughness", float(req["roughness"]))
+        if req.get("metallic") is not None:
+            dmi.set_scalar_parameter_value("Metallic", float(req["metallic"]))
         STATE["scene_rev"] += 1
         STATE["dirty_objects"].add(name)
         return {"ok": True, "obj": name, "material_cow": True, "ms": round((time.perf_counter() - t0) * 1000.0, 2)}
@@ -936,6 +1261,13 @@ def handle_request(req: dict) -> dict:
         f_end = int(req.get("frame_end", 16))
         out_dir_rel = req.get("out_dir", "ue_video_frames")
         out_dir_abs = _safe_resolve_output_path(out_dir_rel)
+        if os.path.isdir(out_dir_abs):
+            for stale in os.listdir(out_dir_abs):
+                if stale.startswith("frame_") and stale.endswith(".png"):
+                    try:
+                        os.remove(os.path.join(out_dir_abs, stale))
+                    except OSError:
+                        pass
         os.makedirs(out_dir_abs, exist_ok=True)
         anim_obj_name = req.get("obj")
         delta_per_frame = req.get("delta_per_frame", [0.0, 3.0, 0.0])  # cm per frame
@@ -959,8 +1291,19 @@ def handle_request(req: dict) -> dict:
         world = _get_world()
         cap = _ensure_capture_rig()
         comp = cap.capture_component2d
+        png_futures = []
+        png_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2) if (HAS_CPP_ZEROCOPY and METAL_ACC and METAL_ACC.available) else None
+        has_async_rhi = bool(HAS_CPP_ZEROCOPY and hasattr(unreal.AgentRenderBPLibrary, "enqueue_capture_and_copy"))
+        pending_slot = None  # (slot_idx, sw, sh, roi, frame_path)
 
         try:
+            if mode == "video_baseline":
+                _set_show_flags_tier(comp, 0)
+            elif mode == "video_turbo_roi":
+                _set_show_flags_tier(comp, 2)
+            else:
+                _set_show_flags_tier(comp, 1)
+
             for idx, f in enumerate(range(f_start, f_end + 1)):
                 if anim_actor is not None and orig_loc is not None:
                     pre_r = _project_actor_roi(anim_actor, w, h, pad=0.055)
@@ -998,45 +1341,104 @@ def handle_request(req: dict) -> dict:
                     comp.use_custom_projection_matrix = False
                     rt = _get_or_create_rt(rw, rh)
                     comp.texture_target = rt
-                    comp.capture_scene()
-                    tmp_n = f"_ue_vnyq_{f:04d}.png"
-                    tmp_p = os.path.join(SHM_DIR, tmp_n)
-                    unreal.RenderingLibrary.export_render_target(world, rt, SHM_DIR, tmp_n)
-                    METAL_ACC.lanczos3_upsample_file(tmp_p, frame_path, w, h, sharpness=0.07, return_array=False)
-                    try:
-                        os.remove(tmp_p)
-                    except OSError:
-                        pass
+                    if HAS_CPP_ZEROCOPY:
+                        src_buf = _cpp_capture_to_rgba8(comp, rw, rh)
+                        up_buf = METAL_ACC.lanczos3_upsample_rgba8(src_buf, "", w, h, sharpness=0.07, return_array=True)
+                        png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, frame_path, up_buf))
+                    else:
+                        comp.capture_scene()
+                        tmp_n = f"_ue_vnyq_{f:04d}.png"
+                        tmp_p = os.path.join(SHM_DIR, tmp_n)
+                        unreal.RenderingLibrary.export_render_target(world, rt, SHM_DIR, tmp_n)
+                        METAL_ACC.lanczos3_upsample_file(tmp_p, frame_path, w, h, sharpness=0.07, return_array=False)
+                        try:
+                            os.remove(tmp_p)
+                        except OSError:
+                            pass
                     frames.append(frame_path)
-                elif mode == "video_temporal_roi" and cam_orbit_deg == 0.0 and METAL_ACC and METAL_ACC.available:
+                elif mode in ("video_temporal_roi", "video_turbo_roi") and cam_orbit_deg == 0.0 and METAL_ACC and METAL_ACC.available:
                     if idx == 0 or base_buf is None or (pre_r is None and cur_r is None):
                         comp.use_custom_projection_matrix = False
                         rt = _get_or_create_rt(w, h)
                         comp.texture_target = rt
-                        comp.capture_scene()
-                        unreal.RenderingLibrary.export_render_target(world, rt, out_dir_abs, frame_name)
-                        base_buf = METAL_ACC.load_png_rgba8(frame_path)
+                        if HAS_CPP_ZEROCOPY:
+                            base_buf = _cpp_capture_to_rgba8(comp, w, h).copy()
+                            png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, frame_path, base_buf.copy()))
+                        else:
+                            comp.capture_scene()
+                            unreal.RenderingLibrary.export_render_target(world, rt, out_dir_abs, frame_name)
+                            base_buf = METAL_ACC.load_png_rgba8(frame_path)
                         prev_roi = cur_r
                         frames.append(frame_path)
                     else:
                         bs = [b for b in (prev_roi, pre_r, cur_r) if b is not None]
                         u_raw = (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
                         roi, sw, sh = _quantize_roi(u_raw, w, h, bucket_px=64)
-                        rt_sub = _get_or_create_rt(sw, sh)
+                        area_f = (roi[2] - roi[0]) * (roi[3] - roi[1])
+
+                        # Flush pending async slot first if resolution changed or promoting to full frame
+                        if pending_slot is not None and (area_f > 0.62 or (pending_slot[1], pending_slot[2]) != (sw, sh)):
+                            p_slot, p_sw, p_sh, p_roi, p_fpath = pending_slot
+                            p_scratch = METAL_ACC.get_scratch_rgba8(p_sw, p_sh)
+                            if not unreal.AgentRenderBPLibrary.resolve_readback_to_ptr(
+                                p_slot, p_sw, p_sh, ctypes.addressof(p_scratch.buf), p_sw * p_sh * 4, True
+                            ):
+                                raise RuntimeError(f"resolve_readback_to_ptr failed during flush for {p_fpath}")
+                            base_buf = METAL_ACC.roi_composite_rgba8_inplace(
+                                base_buf, p_scratch, "", p_roi, inset=2, feather=10, compensate_spillover=True
+                            )
+                            png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, p_fpath, base_buf.copy()))
+                            pending_slot = None
+
+                        if area_f > 0.62 and HAS_CPP_ZEROCOPY:
+                            # Shadow cone covers >62% of screen -> C++ Readback Full-Frame (bit-exact shadows)
+                            comp.use_custom_projection_matrix = False
+                            rt_full = _get_or_create_rt(w, h)
+                            comp.texture_target = rt_full
+                            base_buf = _cpp_capture_to_rgba8(comp, w, h).copy()
+                            png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, frame_path, base_buf.copy()))
+                            prev_roi = cur_r
+                            frames.append(frame_path)
+                            continue
+
+                        slot = idx & 1
+                        rt_sub = _get_or_create_rt(sw, sh, slot=slot)
                         comp.texture_target = rt_sub
                         comp.use_custom_projection_matrix = True
                         comp.custom_projection_matrix = _make_ue_subfrustum_matrix(STATE["fov_h_deg"], w, h, roi[0], roi[1], roi[2], roi[3])
-                        comp.capture_scene()
-                        pn = f"_ue_vpatch_{f:04d}.png"
-                        pp = os.path.join(SHM_DIR, pn)
-                        unreal.RenderingLibrary.export_render_target(world, rt_sub, SHM_DIR, pn)
-                        base_buf = METAL_ACC.roi_composite_inplace(
-                            base_buf, pp, frame_path, roi, inset=2, feather=10, compensate_spillover=True
-                        )
-                        try:
-                            os.remove(pp)
-                        except OSError:
-                            pass
+                        if has_async_rhi:
+                            if not unreal.AgentRenderBPLibrary.enqueue_capture_and_copy(comp, slot):
+                                raise RuntimeError(f"enqueue_capture_and_copy failed on frame {f}")
+                            if pending_slot is not None:
+                                p_slot, p_sw, p_sh, p_roi, p_fpath = pending_slot
+                                p_scratch = METAL_ACC.get_scratch_rgba8(p_sw, p_sh)
+                                if not unreal.AgentRenderBPLibrary.resolve_readback_to_ptr(
+                                    p_slot, p_sw, p_sh, ctypes.addressof(p_scratch.buf), p_sw * p_sh * 4, True
+                                ):
+                                    raise RuntimeError(f"resolve_readback_to_ptr failed for {p_fpath}")
+                                base_buf = METAL_ACC.roi_composite_rgba8_inplace(
+                                    base_buf, p_scratch, "", p_roi, inset=2, feather=10, compensate_spillover=True
+                                )
+                                png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, p_fpath, base_buf.copy()))
+                            pending_slot = (slot, sw, sh, roi, frame_path)
+                        elif HAS_CPP_ZEROCOPY:
+                            patch_buf = _cpp_capture_to_rgba8(comp, sw, sh)
+                            base_buf = METAL_ACC.roi_composite_rgba8_inplace(
+                                base_buf, patch_buf, "", roi, inset=2, feather=10, compensate_spillover=True
+                            )
+                            png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, frame_path, base_buf.copy()))
+                        else:
+                            comp.capture_scene()
+                            pn = f"_ue_vpatch_{f:04d}.png"
+                            pp = os.path.join(SHM_DIR, pn)
+                            unreal.RenderingLibrary.export_render_target(world, rt_sub, SHM_DIR, pn)
+                            base_buf = METAL_ACC.roi_composite_inplace(
+                                base_buf, pp, frame_path, roi, inset=2, feather=10, compensate_spillover=True
+                            )
+                            try:
+                                os.remove(pp)
+                            except OSError:
+                                pass
                         prev_roi = cur_r
                         frames.append(frame_path)
                 else:
@@ -1046,7 +1448,30 @@ def handle_request(req: dict) -> dict:
                     comp.capture_scene()
                     unreal.RenderingLibrary.export_render_target(world, rt, out_dir_abs, frame_name)
                     frames.append(frame_path)
+
+            # Flush final pipelined FRHIGPUTextureReadback slot
+            if pending_slot is not None:
+                p_slot, p_sw, p_sh, p_roi, p_fpath = pending_slot
+                p_scratch = METAL_ACC.get_scratch_rgba8(p_sw, p_sh)
+                if not unreal.AgentRenderBPLibrary.resolve_readback_to_ptr(
+                    p_slot, p_sw, p_sh, ctypes.addressof(p_scratch.buf), p_sw * p_sh * 4, True
+                ):
+                    raise RuntimeError(f"resolve_readback_to_ptr failed on final frame {p_fpath}")
+                base_buf = METAL_ACC.roi_composite_rgba8_inplace(
+                    base_buf, p_scratch, "", p_roi, inset=2, feather=10, compensate_spillover=True
+                )
+                png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, p_fpath, base_buf.copy()))
+
+            for fut in png_futures:
+                fut.result()
+
+            # Verify every single rendered frame exists and is non-empty before returning ok=True
+            for fp in frames:
+                if not os.path.isfile(fp) or os.path.getsize(fp) <= 0:
+                    raise RuntimeError(f"Video output frame missing or empty: {fp}")
         finally:
+            if png_pool is not None:
+                png_pool.shutdown(wait=True)
             if anim_actor is not None and orig_loc is not None:
                 anim_actor.set_actor_location(orig_loc, False, False)
             STATE["cam_loc"] = orig_cam_loc
@@ -1068,6 +1493,139 @@ def handle_request(req: dict) -> dict:
             "out_dir": out_dir_abs,
             "frames": frames,
             "peak_rss_mb": get_peak_rss_mb(),
+        }
+
+    if op == "batch_multiview":
+        # AI-Native Multi-Camera Batch Rollout packed into ONE VLM Contact Sheet Atlas!
+        views = req.get("views") or []
+        cols = int(req.get("cols", 4))
+        rows = int(req.get("rows", 4))
+        tile_w = int(req.get("tile_w", 480))
+        tile_h = int(req.get("tile_h", 270))
+        tier = int(req.get("tier", 2))
+        fname = req.get("out", "ue_batch_multiview_atlas.png")
+        out_path = _safe_resolve_output_path(fname)
+        atlas_w = cols * tile_w
+        atlas_h = rows * tile_h
+
+        cap = _ensure_capture_rig()
+        comp = cap.capture_component2d
+        comp.use_custom_projection_matrix = False
+        _set_show_flags_tier(comp, tier)
+
+        orig_loc = STATE["cam_loc"]
+        orig_rot = STATE["cam_rot"]
+        atlas_buf = _RawRGBA8Buffer((ctypes.c_uint8 * (atlas_w * atlas_h * 4))(), atlas_w, atlas_h)
+        atlas_mv = memoryview(atlas_buf.buf).cast("B")
+        has_async = bool(HAS_CPP_ZEROCOPY and hasattr(unreal.AgentRenderBPLibrary, "enqueue_capture_and_copy"))
+        n_views = min(len(views), cols * rows)
+
+        def _blit_tile(tile_idx: int, scr: _RawRGBA8Buffer):
+            r = tile_idx // cols
+            c = tile_idx % cols
+            src_mv = memoryview(scr.buf).cast("B")
+            row_b = tile_w * 4
+            for y in range(tile_h):
+                dst_off = ((r * tile_h + y) * atlas_w + c * tile_w) * 4
+                src_off = y * row_b
+                atlas_mv[dst_off : dst_off + row_b] = src_mv[src_off : src_off + row_b]
+
+        try:
+            for i in range(n_views):
+                v = views[i]
+                STATE["cam_loc"] = tuple(float(x) for x in v["location"])
+                if "look_at" in v:
+                    tgt = v["look_at"]
+                    dx, dy, dz = tgt[0] - STATE["cam_loc"][0], tgt[1] - STATE["cam_loc"][1], tgt[2] - STATE["cam_loc"][2]
+                    yaw = math.degrees(math.atan2(dy, dx))
+                    pitch = math.degrees(math.atan2(dz, max(1e-6, math.hypot(dx, dy))))
+                    STATE["cam_rot"] = (pitch, yaw, 0.0)
+                elif "rotation" in v:
+                    STATE["cam_rot"] = tuple(float(x) for x in v["rotation"])
+                _sync_camera_transform()
+
+                slot = i & 1
+                rt = _get_or_create_rt(tile_w, tile_h, slot=slot)
+                comp.texture_target = rt
+                if has_async:
+                    if not unreal.AgentRenderBPLibrary.enqueue_capture_and_copy(comp, slot):
+                        raise RuntimeError(f"batch_multiview enqueue_capture_and_copy failed on view {i}")
+                    if i > 0:
+                        scr = METAL_ACC.get_scratch_rgba8(tile_w, tile_h)
+                        if not unreal.AgentRenderBPLibrary.resolve_readback_to_ptr(
+                            (i - 1) & 1, tile_w, tile_h, ctypes.addressof(scr.buf), tile_w * tile_h * 4, True
+                        ):
+                            raise RuntimeError(f"batch_multiview resolve_readback_to_ptr failed on view {i - 1}")
+                        _blit_tile(i - 1, scr)
+                elif HAS_CPP_ZEROCOPY:
+                    scr = _cpp_capture_to_rgba8(comp, tile_w, tile_h)
+                    _blit_tile(i, scr)
+                else:
+                    comp.capture_scene()
+                    tn = f"_ue_mv_{i}.png"
+                    tp = os.path.join(SHM_DIR, tn)
+                    unreal.RenderingLibrary.export_render_target(_get_world(), rt, SHM_DIR, tn)
+                    scr = METAL_ACC.load_png_rgba8(tp)
+                    _blit_tile(i, scr)
+                    try:
+                        os.remove(tp)
+                    except OSError:
+                        pass
+
+            if has_async and n_views > 0:
+                scr = METAL_ACC.get_scratch_rgba8(tile_w, tile_h)
+                if not unreal.AgentRenderBPLibrary.resolve_readback_to_ptr(
+                    (n_views - 1) & 1, tile_w, tile_h, ctypes.addressof(scr.buf), tile_w * tile_h * 4, True
+                ):
+                    raise RuntimeError(f"batch_multiview resolve_readback_to_ptr failed on final view {n_views - 1}")
+                _blit_tile(n_views - 1, scr)
+        finally:
+            STATE["cam_loc"] = orig_loc
+            STATE["cam_rot"] = orig_rot
+            _sync_camera_transform()
+
+        METAL_ACC.save_png_rgba8(out_path, atlas_buf)
+        nbytes = _verify_output(out_path, atlas_w, atlas_h)
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "ok": True,
+            "op": "batch_multiview",
+            "show_flags_tier": tier,
+            "views_rendered": n_views,
+            "grid": f"{cols}x{rows}",
+            "tile_res": f"{tile_w}x{tile_h}",
+            "atlas_res": f"{atlas_w}x{atlas_h}",
+            "path": out_path,
+            "bytes": nbytes,
+            "ms": total_ms,
+            "ms_per_view": round(total_ms / max(1, n_views), 2),
+            "views_per_sec": round(n_views / max(1e-6, total_ms / 1000.0), 1),
+        }
+
+    if op == "load_scene":
+        map_path = req.get("path") or req.get("map")
+        if not map_path:
+            return {"ok": False, "error": "load_scene requires UE map path (e.g. /Game/AgentRenderBench/UE_S2_IndoorGallery)"}
+        # Destroy old capture rig & clear RT/still cache cleanly before map switch
+        STATE["cap_actor"] = None
+        STATE["initialized"] = False
+        STATE["rt_pool"].clear()
+        STATE["still_cache"]["rgba8"] = None
+        STATE["dirty_objects"].clear()
+        STATE["dirty_pre_rois"].clear()
+        STATE["global_dirty"] = True
+        STATE["roi_bucket_size"] = (0, 0)
+        ok = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).load_level(str(map_path))
+        if not ok:
+            return {"ok": False, "error": f"Failed to load UE map: {map_path}"}
+        _ensure_capture_rig()
+        STATE["scene_rev"] += 1
+        return {
+            "ok": True,
+            "world": _get_world().get_name(),
+            "map": str(map_path),
+            "objects": len(_get_actor_sub().get_all_level_actors()),
+            "ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
     if op == "shutdown":
@@ -1143,6 +1701,12 @@ def _on_slate_tick(delta_seconds: float):
         processed += 1
 
     if STATE["shutdown_requested"]:
+        if STATE["shm_block"] is not None:
+            try:
+                STATE["shm_block"].close()
+                STATE["shm_block"].unlink()
+            except Exception:
+                pass
         shutil.rmtree(SHM_DIR, ignore_errors=True)
         unreal.SystemLibrary.quit_editor()
 

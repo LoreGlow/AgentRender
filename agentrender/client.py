@@ -126,6 +126,23 @@ class AgentRenderClient:
     def ping(self) -> Dict[str, Any]:
         return self._call({"op": "ping"})
 
+    @staticmethod
+    def read_shm_frame(resp: Dict[str, Any]):
+        """Zero-copy read of a POSIX SharedMemory RGBA8 frame published by UE5 daemon (`output_format='shm'`)."""
+        from multiprocessing import shared_memory
+        import numpy as np
+
+        shm_name = resp.get("shm_name")
+        if not shm_name:
+            raise ValueError("Response does not contain 'shm_name'.")
+        w, h = map(int, str(resp["res"]).split("x"))
+        shm = shared_memory.SharedMemory(name=shm_name)
+        try:
+            arr = np.frombuffer(shm.buf[: w * h * 4], dtype=np.uint8).reshape((h, w, 4)).copy()
+        finally:
+            shm.close()
+        return arr
+
     def lock_static_bvh(self, prefixes: Optional[List[str]] = None) -> Dict[str, Any]:
         req: Dict[str, Any] = {"op": "lock_static_bvh"}
         if prefixes:

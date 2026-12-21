@@ -79,6 +79,32 @@ class TestUE5Backend(unittest.TestCase):
         self.assertGreaterEqual(m["ue_video_24f_1080p"]["mean_psnr_db"], 50.0)
         self.assertGreaterEqual(m["ue_video_24f_1080p"]["mean_ssim"], 0.999)
 
+    def test_ue5_v52_post_audit_manifest_invariants(self):
+        """Verify the post-audit v5.2 matched-tier, SHM-fallback, and visible-edit manifest."""
+        v52_path = os.path.join(ROOT, "benchmark_suite", "v5_ue5_audited_results", "ue5_v52_audited_results.json")
+        if not os.path.isfile(v52_path):
+            self.skipTest("UE 5.9 v5.2 post-audit manifest not generated on this machine.")
+        with open(v52_path) as f:
+            m = json.load(f)
+
+        self.assertEqual(m["version"], "5.2.0")
+        p1 = m["part1_matched_fullframe_1080p"]
+        self.assertEqual(p1["tier0_plugin_max_rgb_diff"], 0)
+        self.assertEqual(p1["tier1_strict_max_rgb_diff"], 0)
+        self.assertGreaterEqual(p1["tier0_plugin_speedup"], 2.0)
+
+        p2 = m["part2_live_p0_probes"]
+        self.assertTrue(all(p2.values()))
+
+        for sid, sc in m["part3_visible_edit_multiscene"].items():
+            self.assertGreaterEqual(sc["visible_changed_pixels_gt20"], 1000, f"{sid} not visible")
+            self.assertLess(sc["stale_reuse_psnr_db"], 35.0, f"{sid} stale baseline too similar")
+            self.assertGreaterEqual(sc["ar_edit_psnr_db"], 40.0, f"{sid} AR quality too low")
+            self.assertGreaterEqual(sc["video_speedup_vs_persist"], 3.0, f"{sid} video speedup too low")
+
+        p4 = m["part4_matched_resolution_multiview_16cam"]
+        self.assertGreaterEqual(p4["matched_tier0_speedup_same_pixels_same_tier"], 3.0)
+
 
 if __name__ == "__main__":
     unittest.main()

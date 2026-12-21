@@ -166,6 +166,21 @@ def main():
         persist_med = round(statistics.median(persist_times), 2)
         print(f"  [UE_M0_PersistGPU 1080p] runs={persist_times} ms | median={persist_med} ms", flush=True)
 
+        # 3.5 AgentRender-UE Strict Full-Frame 1080p (100% native pixels, C++ ZeroCopy ReadPixels + 8-Core Parallel PNG)
+        strict_full_times = []
+        for r in range(3):
+            t0 = time.perf_counter()
+            res_sf = cli.render_explicit("cycles_opt", quality_mode="strict", w=W, h=H, out=f"ar_ue_strict_full_{r}.png")
+            strict_full_times.append(round((time.perf_counter() - t0) * 1000.0, 2))
+        strict_full_med = round(statistics.median(strict_full_times), 2)
+        strict_full_q = compute_image_metrics(res_sf["path"], res_p["path"])
+        print(
+            f"  [UE_Strict_Full 1080p (Bit-Exact)] runs={strict_full_times} ms | median={strict_full_med} ms "
+            f"({persist_med/strict_full_med:.2f}x vs Persist | {cold_cli_ms/strict_full_med:.1f}x vs Cold) | "
+            f"PSNR={strict_full_q['psnr_db']} dB, SSIM={strict_full_q['ssim']}, MAE={strict_full_q['mae']}",
+            flush=True,
+        )
+
         # 4. AgentRender-UE Fast Full-Frame (72% Nyquist RT + Metal Lanczos3+CAS + 8-Core Parallel PNG)
         fast_full_times = []
         for r in range(3):
@@ -204,6 +219,29 @@ def main():
             f"  [UE_Strict_SubFrustum_ROI 1080p] runs={roi_times} ms | median={roi_med} ms "
             f"({persist_med/roi_med:.2f}x vs Persist | {cold_cli_ms/roi_med:.1f}x vs Cold) | "
             f"Full PSNR={roi_q['psnr_db']} dB | 16px-Seam={roi_q['regions']['seam_band_16px']['psnr_db']} dB | SSIM={roi_q['ssim']}",
+            flush=True,
+        )
+
+        # 6.2 AgentRender-UE Strict Sub-Frustum ROI In-Memory AI Tensor Mode (zero disk PNG encode!)
+        mem_roi_times = []
+        for step in range(3):
+            cli.move(target_actor, dx=6.0, dz=4.0)
+            t0 = time.perf_counter()
+            r_mem = cli._call({
+                "op": "render",
+                "mode": "cycles_roi",
+                "quality_mode": "strict",
+                "output_format": "memory",
+                "w": W,
+                "h": H,
+                "out": f"ar_ue_mem_roi_{step}.png",
+            })
+            mem_roi_times.append(round((time.perf_counter() - t0) * 1000.0, 2))
+            assert r_mem["ok"] and not r_mem.get("roi_promoted_to_full"), f"Expected mem ROI, got {r_mem}"
+        mem_roi_med = round(statistics.median(mem_roi_times), 2)
+        print(
+            f"  [UE_Strict_ROI_InMemory 1080p (AI Tensor)] runs={mem_roi_times} ms | median={mem_roi_med} ms "
+            f"({1000.0/mem_roi_med:.1f} FPS | {persist_med/mem_roi_med:.2f}x vs Persist | {cold_cli_ms/mem_roi_med:.0f}x vs Cold) | prof={r_mem.get('profile_ms')}",
             flush=True,
         )
 
@@ -339,8 +377,17 @@ def main():
             "resolution": "1920x1080",
             "daemon_boot_ms": boot_ms,
             "m0_cold_cli_1080p_ms": cold_cli_ms,
+            "cpp_zerocopy_plugin": bool(cli.ping().get("cpp_zerocopy")),
             "m0_persist_gpu_1080p_runs_ms": persist_times,
             "m0_persist_gpu_1080p_median_ms": persist_med,
+            "ue_strict_full_1080p_median_ms": strict_full_med,
+            "ue_strict_full_speedup_vs_persist": round(persist_med / strict_full_med, 2),
+            "ue_strict_full_speedup_vs_cold_cli": round(cold_cli_ms / strict_full_med, 1),
+            "ue_strict_full_quality": strict_full_q,
+            "ue_strict_roi_inmemory_1080p_median_ms": mem_roi_med,
+            "ue_strict_roi_inmemory_fps": round(1000.0 / mem_roi_med, 1),
+            "ue_strict_roi_inmemory_speedup_vs_persist": round(persist_med / mem_roi_med, 2),
+            "ue_strict_roi_inmemory_speedup_vs_cold_cli": round(cold_cli_ms / mem_roi_med, 1),
             "ue_strict_subfrustum_roi_runs_ms": roi_times,
             "ue_strict_subfrustum_roi_median_ms": roi_med,
             "ue_strict_roi_sub_rt_res": last_roi.get("sub_rt_res"),

@@ -11,10 +11,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](pyproject.toml)
 [![Blender 4.x](https://img.shields.io/badge/Blender-4.5%20LTS-E87D0D.svg)](agentrender/backends/blender_daemon.py)
+[![Unreal Engine 5.9](https://img.shields.io/badge/Unreal%20Engine-5.9%20C%2B%2B%20RHI-313131.svg)](ue5_plugin/AgentRenderUE5)
 [![Apple Metal 3.1 RT](https://img.shields.io/badge/Apple%20Silicon-Metal%203.1%20HW%20RT-000000.svg)](agentrender/native/kernels.metal)
 [![Protocols](https://img.shields.io/badge/Protocols-MCP%20%7C%20REST%20%7C%20OpenAI%20%7C%20Claude%20%7C%20Gemini-10B981.svg)](agentrender/harnesses.py)
 
-*Accelerate autonomous 3D authoring loops on consumer hardware — **12.9 ms** native Metal hardware ray-traced framing previews (`78.6×`), **3.4× – 21.7×** full-budget 1080p local edits (`0.81s` at `61.3 dB / SSIM 0.9998`), and **2.8× – 5.0×** end-to-end 11-step agent workflows against a matched persistent-GPU Cycles baseline.*
+*Accelerate autonomous 3D authoring loops across **Blender 4.5** & **Unreal Engine 5.9** on consumer hardware — **12.9 ms** native Metal hardware ray-traced framing previews (`78.6×`), **3.4× – 21.7×** Blender 1080p full-budget local edits (`0.81s` at `61.3 dB`), and **2.28× – 6.08×** post-audit verified UE 5.9 matched full-frame, 16-view multi-view (`4.17×` same pixels), and 1080p video (`5.21×` at `47.9 dB`) against matched persistent-GPU baselines.*
 
 [Quickstart](#-60-second-quickstart) • [Visual Comparisons](#-visual-fidelity-side-by-side-with-6-diff-heatmaps) • [Benchmarks](#-audited-benchmarks-apple-m5--16-gb) • [AI Harness Integration](#-ai-harness-integration) • [Audit & Limitations](#-scope-honest-limitations--roadmap) • [Citation](#-citation)
 
@@ -22,9 +23,16 @@
 
 ---
 
-## Visual Fidelity: Side-by-Side with 6× Diff Heatmaps
+## Showcase Video & Visual Fidelity
 
-> **Demo Teaser Video:** [`comparison_gallery/promo_demo.mp4`](comparison_gallery/promo_demo.mp4) (1080p H.264 — 100% real measured footage & timings on Apple M5)
+<p align="center">
+  <a href="comparison_gallery/promo_demo.mp4">
+    <img src="assets/promo_poster.png" alt="Watch AgentRender v5.2 Dual-Engine Promo Video (22s 1080p30 H.264)" width="100%" />
+  </a>
+</p>
+
+> **Watch 22s 1080p30 Dual-Engine Promo Video**: [`comparison_gallery/promo_demo.mp4`](comparison_gallery/promo_demo.mp4) (`6.72 MB`, 100% real measured Blender 4.5 + Unreal Engine 5.9 footage & timings on Apple M5)  
+> **Watch UE 5.9 48-Frame Photorealistic Studio Side-by-Side Video**: [`comparison_gallery/v5_UE5_Photoreal_SideBySide_1080p.mp4`](comparison_gallery/v5_UE5_Photoreal_SideBySide_1080p.mp4) (`5.21×` vs Persist, `47.9 dB / SSIM 0.9984`, all moving shadows preserved)
 
 **1,071-Object Gothic Cathedral (`S5_Mega_CathedralForest`, 1080p @ 64 spp, One-Way Forward Edit):**
 `M0_PersistGPU`: **17.52s** (`M0_Cold`: 22.81s) → `AgentRender-Strict` (100% Native Res, 64 spp, 12 Bounces): **0.81s (`21.68×` vs Persist / `28.22×` vs Cold)** — **61.30 dB**, 16px Seam **56.14 dB**, 11×11 Sliding SSIM **0.9998**.
@@ -188,18 +196,22 @@ All metrics below are reproduced verbatim from [`benchmark_suite/v4_audited_resu
 | `V1_StaticCam_RoundTrip_StressLab` | 48.55s / 69.20s | **23.26s** (`video_temporal_roi`) | **2.09×** *(2.97× cold)* | **37.06 dB** (`0.9889`) | **12.46s** (`video_temporal_roi`) | **3.90×** *(5.56× cold)* | 34.46 dB (`0.9678`) |
 | `V2_MovingCam_Dolly_StressLab` | 47.89s / 68.60s | 50.92s (`video_opt`) | 0.94× *(1.35× cold)* | **42.31 dB** (`0.9932`) | **15.38s** (`video_hybrid_metal`) | **3.11×** *(4.46× cold)* | 33.87 dB (`0.9569`) |
 
-### 5. Unreal Engine 5.9 Persistent Offscreen Metal GPU Backend (`v0.5.0-ue`, Apple M5)
+### 5. Unreal Engine 5.9 Editor Technical Preview (`v5.2.0`, Apple M5 — Post-Audit Verified)
 
-All UE 5.9 numbers below are reproduced verbatim from [`benchmark_suite/v5_ue5_audited_results/ue5_audit_results.json`](benchmark_suite/v5_ue5_audited_results/ue5_audit_results.json) on `/Game/RelicShrine/RelicShrineMap` (130 actors) using our **Persistent Offscreen UE 5.9 Metal GPU Daemon** (`agentrender/backends/ue_daemon.py`), **Zero-NumPy Pure-`ctypes` Apple Metal 3.1 Bridge**, **Verified 78.94 dB Reverse-Z Asymmetric Sub-Frustum Dirty-ROI**, and **Unlocked `t.MaxFPS 300` Slate Tick Dispatch** (all 3 live P0 probes passed):
+All UE 5.9 metrics below are reproduced verbatim from [`benchmark_suite/v5_ue5_audited_results/ue5_v52_audited_results.json`](benchmark_suite/v5_ue5_audited_results/ue5_v52_audited_results.json) (run via `benchmark_suite/run_ue5_v52_audited_suite.py`) using our **Persistent Offscreen UE 5.9 Editor Daemon** (`agentrender/backends/ue_daemon.py`), **C++ Plugin Direct Readback** (`ue5_plugin/AgentRenderUE5`, bypassing UE's intermediate PNG export), **Double-Buffered RHI Queuing (`FRHIGPUTextureReadback`)**, **Shared-Memory Transport (`output_format="shm"`)**, and **Shadow-Cone Raycast Heuristic ROI** (all 4 live P0 probes passed, including SHM fallback contract; standalone single-frame cold CLI = `31.04 s`, no cold-CLI multiplication extrapolated):
 
-| UE 5.9 Workload | `UE_M0_PersistGPU` / `UE_M0_ColdCLI` | `AgentRender-UE5` | **Speedup (`vs Persist` / `vs Cold`)** | **Full PSNR / 16px-Seam PSNR (11×11 SSIM)** |
-| :--- | ---: | ---: | :---: | :--- |
-| **1080p `Strict` Sub-Frustum ROI** (`1920×1080`) | 95.26 ms / 26,872.8 ms | **25.79 ms** *(256×256 RT)* | **3.69×** / **1,042.0×** | **53.21 dB** / **42.83 dB** (`0.9998`) |
-| **4K UHD `Strict` Sub-Frustum ROI** (`3840×2160`) | 315.23 ms / 26,872.8 ms | **52.04 ms** *(512×512 RT)* | **6.06×** / **516.4×** | **55.77 dB** / **42.29 dB** (`0.9999`) |
-| **1080p 24-Frame Video `TemporalROI`** (`render_video`) | 2,824.8 ms (`8.5 FPS`) / 644.9s | **554.0 ms (`43.32 FPS`)** | **5.10×** / **1,164.0×** | **56.38 dB mean** / `53.08 dB` min (`0.9999`) |
-| **1080p `Fast` 72% Nyquist + Metal CAS** | 95.26 ms / 26,872.8 ms | **71.04 ms** | **1.34×** / **378.3×** | **43.49 dB** (`0.9957`) |
-| **1080p Framing Preview** (`480×270 → 1080p Metal`) | 95.26 ms / 26,872.8 ms | **32.71 ms** | **2.91×** / **821.5×** | *(preview tier)* |
-| **11-Step Real UE5 AI Agent Workflow** (`1080p`) | 2.19s / 295.6s | **0.46s** | **4.80×** / **13.7×** *(incl. boot)* | **99.99 dB** (`1.0000`) |
+- **Matched-Tier Randomized Full-Frame 1080p PNG** *(7 randomized runs, identical camera & scene)*:
+  - `Tier 0 UE export_render_target`: `107.96 ms` (`P95 120.33 ms`, `1.00×`)
+  - **`Tier 0 Plugin Readback + 8-Core PNG`** *(exact same Tier 0 `ShowFlags`)*: **`47.32 ms`** (**`2.28×`**, **`max RGB channel diff = 0`**, bit-exact!)
+  - **`Tier 1 Strict`**: **`46.06 ms`** (**`2.34×`**, **`max RGB channel diff = 0`**, bit-exact!)
+- **Matched-Resolution 16-View Multi-View (`16 × 480×270`, same pixel count & Tier 0 ShowFlags)**: `1,137.6 ms` (`71.1 ms/view`) → **`273.0 ms` (`17.06 ms/view`, `4.17×`)**.
+
+| Visible-Edit UE 5.9 Scene | Visible Changed Pixels (`>20/255`) | Stale Reuse PSNR | 1080p `Strict` Edit (`vs Persist`, `roi_hits`) | Edit PSNR / 11×11 SSIM | 1080p Video (`vs Persist`) | Video Stale → `AR` Mean / Min PSNR |
+| :--- | ---: | :---: | :---: | :---: | :---: | :---: |
+| **`UE_S2_IndoorGallery`** | 66,610 px | 21.24 dB | **39.9 ms** (**2.28×**, `0/3` promoted) | **99.99 dB** / **1.0000** | **40.7 FPS** (**3.53×**, 24f) | 21.4 → **83.5 / 43.4 dB** |
+| **`UE_S3_OutdoorSunset`** | 89,380 px | 20.04 dB | **69.3 ms** (**3.99×**, `3/3` ROI) | **43.02 dB** / **0.9972** | **25.0 FPS** (**6.08×**, 24f) | 20.6 → **36.9 / 30.6 dB** |
+| **`UE_S4_MegaStressCity`** *(461 actors)* | 65,221 px | 21.56 dB | **91.5 ms** (**2.43×**, `0/3` promoted) | **99.99 dB** / **1.0000** | **23.2 FPS** (**4.75×**, 24f) | 21.5 → **97.6 / 42.5 dB** |
+| **`UE_S5_PhotorealStudio`** | 165,871 px | 20.65 dB | **106.1 ms** (**2.83×**, `0/3` promoted) | **99.99 dB** / **1.0000** | **15.9 FPS** (**5.21×**, 48f) | 18.4 → **47.9 / 46.3 dB** |
 
 ![Unreal Engine 5.9 1080p Strict Sub-Frustum ROI vs M0_PersistGPU](comparison_gallery/v5_compare_UE5_RelicShrine_1080p_StrictROI.png)
 

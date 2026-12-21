@@ -882,6 +882,146 @@ int ar_metal_roi_composite_file(
     }
 }
 
+// Zero-Disk Direct-Memory ROI Composite (sub-tile Metal dispatch: copies only pw*ph, NOT full 4K frame!)
+int ar_metal_roi_composite_rgba8(
+    uint8_t* base_rgba8,
+    uint32_t bw,
+    uint32_t bh,
+    const uint8_t* patch_rgba8,
+    uint32_t pw,
+    uint32_t ph,
+    const char* out_png_path,
+    float u0,
+    float v0,
+    float u1,
+    float v1,
+    uint32_t inset,
+    uint32_t feather,
+    int compensate_spillover
+) {
+    @autoreleasepool {
+        if (!g_device || !g_pso_roi || !base_rgba8 || !patch_rgba8 || bw == 0 || bh == 0 || pw == 0 || ph == 0) return -1;
+        if (pw > bw || ph > bh) return -2;
+
+        int x0_i = (int)std::lround(u0 * bw);
+        int bottom_y = (int)std::lround(v0 * bh);
+        int y0_i = (int)bh - bottom_y - (int)ph;
+        x0_i = std::max(0, std::min((int)bw - (int)pw, x0_i));
+        y0_i = std::max(0, std::min((int)bh - (int)ph, y0_i));
+
+        uint32_t x0 = (uint32_t)x0_i;
+        uint32_t y0 = (uint32_t)y0_i;
+        uint32_t ix0 = (x0 > 0) ? std::min(inset, pw) : 0;
+        uint32_t ix1 = ((x0 + pw) < bw && pw > inset) ? (pw - inset) : pw;
+        uint32_t iy0 = (y0 > 0) ? std::min(inset, ph) : 0;
+        uint32_t iy1 = ((y0 + ph) < bh && ph > inset) ? (ph - inset) : ph;
+
+        if (ix1 > ix0 && iy1 > iy0) {
+            ROICompositeParams params = {};
+            params.base_w = pw; params.base_h = ph;
+            params.patch_w = pw; params.patch_h = ph;
+            params.x0 = 0; params.y0 = 0;
+            params.ix0 = ix0; params.iy0 = iy0;
+            params.ix1 = ix1; params.iy1 = iy1;
+            params.feather = feather;
+            if (compensate_spillover) {
+                fit_harmonic_spillover(
+                    base_rgba8, bw, bh, patch_rgba8, pw, ph, x0, y0,
+                    params.spill_r, params.spill_g, params.spill_b
+                );
+            }
+
+            size_t tile_bytes = (size_t)pw * ph * 4;
+            id<MTLBuffer> bufTile = [g_device newBufferWithLength:tile_bytes options:MTLResourceStorageModeShared];
+            id<MTLBuffer> bufPatch = [g_device newBufferWithBytes:patch_rgba8 length:tile_bytes options:MTLResourceStorageModeShared];
+            if (!bufTile || !bufPatch) return -4;
+
+            uint8_t* tile_ptr = (uint8_t*)[bufTile contents];
+            for (uint32_t r = 0; r < ph; ++r) {
+                std::memcpy(
+                    tile_ptr + (size_t)r * pw * 4,
+                    base_rgba8 + ((size_t)(y0 + r) * bw + x0) * 4,
+                    (size_t)pw * 4
+                );
+            }
+
+            id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            [enc setComputePipelineState:g_pso_roi];
+            [enc setBuffer:bufTile offset:0 atIndex:0];
+            [enc setBuffer:bufPatch offset:0 atIndex:1];
+            [enc setBytes:&params length:sizeof(params) atIndex:2];
+
+            uint32_t sw = ix1 - ix0;
+            uint32_t sh = iy1 - iy0;
+            MTLSize grid = MTLSizeMake(sw, sh, 1);
+            MTLSize tg = MTLSizeMake(std::min(16u, sw), std::min(16u, sh), 1);
+            [enc dispatchThreads:grid threadsPerThreadgroup:tg];
+            [enc endEncoding];
+            [cmd commit];
+            if (!wait_and_check_cmd(cmd)) return -5;
+
+            for (uint32_t r = 0; r < ph; ++r) {
+                std::memcpy(
+                    base_rgba8 + ((size_t)(y0 + r) * bw + x0) * 4,
+                    tile_ptr + (size_t)r * pw * 4,
+                    (size_t)pw * 4
+                );
+            }
+        }
+
+        if (out_png_path && out_png_path[0] != '\0') {
+            if (!encode_png_rgba8(out_png_path, base_rgba8, bw, bh)) return -3;
+        }
+        return 0;
+    }
+}
+
+// Zero-Disk Direct-Memory Lanczos3 + Micro-CAS Upsampler
+int ar_metal_lanczos3_upsample_rgba8(
+    const uint8_t* src_rgba8,
+    uint32_t sw,
+    uint32_t sh,
+    const char* dst_png_path,
+    uint32_t dst_w,
+    uint32_t dst_h,
+    float sharpness,
+    uint8_t* optional_out_buf
+) {
+    @autoreleasepool {
+        if (!g_device || !g_pso_lanczos || !src_rgba8 || sw == 0 || sh == 0 || dst_w == 0 || dst_h == 0) return -1;
+        size_t src_bytes = (size_t)sw * sh * 4;
+        size_t dst_bytes = (size_t)dst_w * dst_h * 4;
+        id<MTLBuffer> b_src = [g_device newBufferWithBytes:src_rgba8 length:src_bytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> b_dst = [g_device newBufferWithLength:dst_bytes options:MTLResourceStorageModeShared];
+        if (!b_src || !b_dst) return -4;
+
+        LanczosUpsampleParams p = {sw, sh, dst_w, dst_h, sharpness, 0.0f, 0.0f, 0.0f};
+        id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:g_pso_lanczos];
+        [enc setBuffer:b_src offset:0 atIndex:0];
+        [enc setBuffer:b_dst offset:0 atIndex:1];
+        [enc setBytes:&p length:sizeof(p) atIndex:2];
+
+        MTLSize grid = MTLSizeMake(dst_w, dst_h, 1);
+        MTLSize tg = MTLSizeMake(16, 16, 1);
+        [enc dispatchThreads:grid threadsPerThreadgroup:tg];
+        [enc endEncoding];
+        [cmd commit];
+        if (!wait_and_check_cmd(cmd)) return -5;
+
+        const uint8_t* out_ptr = (const uint8_t*)[b_dst contents];
+        if (optional_out_buf) {
+            std::memcpy(optional_out_buf, out_ptr, dst_bytes);
+        }
+        if (dst_png_path && dst_png_path[0] != '\0') {
+            if (!encode_png_rgba8(dst_png_path, out_ptr, dst_w, dst_h)) return -3;
+        }
+        return 0;
+    }
+}
+
 int ar_metal_hybrid_reproj_fusion(
     const float* kf0_rgba,
     const float* kf0_depth,

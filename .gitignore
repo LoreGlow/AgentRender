@@ -28,6 +28,9 @@ benchmark_suite/v4_audited_results/part_*/
 benchmark_suite/v5_ue5_audited_results/*.png
 benchmark_suite/v5_ue5_audited_results/*.py
 benchmark_suite/v5_ue5_audited_results/ue_vid_*/
+benchmark_suite/v5_ue5_audited_results/v52_*/
+benchmark_suite/v5_ue5_audited_results/s5_vid48_*/
+benchmark_suite/v5_ue5_audited_results/_sbs_video_frames/
 blind_eval_zero_context/out_*/
 blind_eval_zero_context/outputs_*/
 
@@ -39,6 +42,8 @@ benchmark_suite/scenes/S5_Mega_CathedralForest.blend
 !assets/*.png
 !comparison_gallery/*.png
 !comparison_gallery/promo_demo.mp4
+!comparison_gallery/v5_UE5_Photoreal_SideBySide_1080p.mp4
 !benchmark_suite/v4_audited_results/v4_audit_results.json
 !benchmark_suite/v4_audited_results/v4_audit_report.md
 !benchmark_suite/v5_ue5_audited_results/ue5_audit_results.json
+!benchmark_suite/v5_ue5_audited_results/ue5_v52_audited_results.json
