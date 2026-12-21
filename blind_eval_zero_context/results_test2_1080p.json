@@ -1,0 +1,80 @@
+{
+  "resolution": "1920x1080",
+  "samples": 64,
+  "timings_sec": {
+    "m0_cli_default_full": 61.0949,
+    "m0_cli_default_edit": 63.0979,
+    "m0_cli_metal_full": 14.1284,
+    "m0_cli_metal_edit": 14.3394,
+    "m0_gpu_spawn": 1.07,
+    "m0_gpu_full": 14.2569,
+    "m0_gpu_edit": 14.387,
+    "agentrender_spawn": 1.0728,
+    "agentrender_m1_full_incl_compaction": 4.049,
+    "agentrender_m1_render_only": 3.9978,
+    "agentrender_m1_warm_full": 2.9107,
+    "agentrender_m1_native_1080p_diag": 5.0565,
+    "agentrender_m2_roi_edit": 1.0318
+  },
+  "m2_roi_metadata": {
+    "mode": "cycles_roi",
+    "roi": [
+      0.3943,
+      0.3448,
+      0.6279,
+      0.8055
+    ],
+    "area_fraction": 0.1076,
+    "compaction": {
+      "ok": true,
+      "before": 440,
+      "after": 26,
+      "gpu_instanced": 420,
+      "gpu_carriers": 7,
+      "merged": 429,
+      "ms": 20.56
+    }
+  },
+  "speedups": {
+    "m1_full_vs_m0_gpu": 3.52,
+    "m1_full_vs_m0_cli_metal": 3.49,
+    "m1_full_vs_m0_cli_default": 15.09,
+    "m2_roi_vs_m0_gpu": 13.94,
+    "m2_roi_vs_m0_cli_metal": 13.9,
+    "m2_roi_vs_m0_cli_default": 61.15,
+    "m2_roi_vs_m1_warm_full": 2.82
+  },
+  "quality": {
+    "m1_full_vs_m0_gpu": {
+      "psnr_db": 36.8,
+      "ssim": 0.9972,
+      "mae": 1.863,
+      "local_ssim_8x8": 0.9792
+    },
+    "m2_roi_vs_m0_gpu": {
+      "psnr_db": 36.87,
+      "ssim": 0.9973,
+      "mae": 1.92,
+      "local_ssim_8x8": 0.9803,
+      "roi_px_box": [
+        757,
+        210,
+        1206,
+        708
+      ],
+      "roi_only_psnr_db": 39.8
+    },
+    "m2_roi_vs_m1_full_seam_consistency": {
+      "psnr_db": 43.69,
+      "ssim": 0.9994,
+      "mae": 0.554,
+      "local_ssim_8x8": 0.9963
+    },
+    "m1_native_1080p_vs_m0_gpu_diag": {
+      "psnr_db": 40.11,
+      "ssim": 0.9988,
+      "mae": 1.345,
+      "local_ssim_8x8": 0.991
+    }
+  }
+}

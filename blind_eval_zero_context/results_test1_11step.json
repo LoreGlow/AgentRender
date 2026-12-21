@@ -1,0 +1,213 @@
+{
+  "resolution": "960x540",
+  "samples": 16,
+  "agentrender": {
+    "spawn_sec": 0.7169,
+    "workflow_11step_sec": 9.1163,
+    "total_with_cold_spawn_sec": 9.8332,
+    "discovered_plan": {
+      "hero": "Cyber_Relic_Core",
+      "support": "Sanctum_Pedestal",
+      "prop_a": "Sentinel_Prism_Orb",
+      "prop_b": "Glass_Reliquary_Left",
+      "local_light": "Altar_Point_Left",
+      "initial_gap_z": 0.541,
+      "dz_step4": -0.2705,
+      "dz_step5": -0.271,
+      "final_gap_z": -0.001
+    },
+    "steps": [
+      {
+        "step": 1,
+        "desc": "Blind inspect + 2-tier GPU compaction + initial full render",
+        "tier": "cycles_opt",
+        "sec": 2.6806,
+        "compaction": {
+          "ok": true,
+          "before": 440,
+          "after": 26,
+          "gpu_instanced": 420,
+          "gpu_carriers": 7,
+          "merged": 429,
+          "ms": 19.12
+        }
+      },
+      {
+        "step": 2,
+        "desc": "Framing & silhouette structural check",
+        "tier": "workbench",
+        "sec": 0.3693
+      },
+      {
+        "step": 3,
+        "desc": "Zero-pixel spatial check (Cyber_Relic_Core -> Sanctum_Pedestal, gap=0.5410m)",
+        "tier": "semantic",
+        "gap_z": 0.541,
+        "sec": 0.0034
+      },
+      {
+        "step": 4,
+        "desc": "Halfway descent (-0.2705m) + zero-pixel spatial verify (rem=0.2710m)",
+        "tier": "semantic",
+        "gap_z": 0.271,
+        "sec": 0.0048
+      },
+      {
+        "step": 5,
+        "desc": "Exact grounding snap (-0.2710m -> final gap=-0.001m) + ROI render",
+        "tier": "cycles_roi",
+        "roi_area": 0.0886,
+        "final_gap_z": -0.001,
+        "sec": 1.7756
+      },
+      {
+        "step": 6,
+        "desc": "Hero yaw rotation (32 deg) + pedestal XY tweak + ROI render",
+        "tier": "cycles_roi",
+        "roi_area": 0.0773,
+        "sec": 0.7713
+      },
+      {
+        "step": 7,
+        "desc": "Flanking prop (Sentinel_Prism_Orb) local move + ROI render",
+        "tier": "cycles_roi",
+        "roi_area": 0.0419,
+        "sec": 0.6247
+      },
+      {
+        "step": 8,
+        "desc": "Flanking prop (Glass_Reliquary_Left) dielectric glass tint tweak + ROI render",
+        "tier": "cycles_roi",
+        "roi_area": 0.066,
+        "sec": 1.0224
+      },
+      {
+        "step": 9,
+        "desc": "Local light (Altar_Point_Left) energy=260W + ROI render",
+        "tier": "cycles_roi",
+        "roi_area": 0.3421,
+        "sec": 0.712
+      },
+      {
+        "step": 10,
+        "desc": "Post-edit spatial invariant (gap=-0.001m) + Workbench framing check",
+        "tier": "workbench",
+        "sec": 0.0427
+      },
+      {
+        "step": 11,
+        "desc": "Final production full-frame render",
+        "tier": "cycles_opt",
+        "sec": 1.1092
+      }
+    ],
+    "out_dir": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/blind_eval_zero_context/outputs_test1_11step/agentrender_m2"
+  },
+  "m0_gpu": {
+    "spawn_sec": 0.7105,
+    "workflow_11step_sec": 26.0643,
+    "total_with_cold_spawn_sec": 26.7748,
+    "step_secs": [
+      3.4073,
+      3.2157,
+      2.5443,
+      2.4356,
+      2.3809,
+      2.1107,
+      1.9251,
+      2.0243,
+      1.9753,
+      1.9521,
+      2.0927
+    ],
+    "out_dir": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/blind_eval_zero_context/outputs_test1_11step/m0_gpu"
+  },
+  "m0_cli_metal": {
+    "workflow_11step_sec": 27.5908,
+    "step_secs": [
+      2.6264,
+      2.505,
+      2.5532,
+      2.5277,
+      2.4531,
+      2.495,
+      2.4306,
+      2.6478,
+      2.3958,
+      2.4225,
+      2.5335
+    ],
+    "out_dir": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/blind_eval_zero_context/outputs_test1_11step/m0_cli_metal"
+  },
+  "m0_cli_default": {
+    "workflow_11step_sec": 60.5459,
+    "step_secs": [
+      5.4042,
+      5.3888,
+      5.4761,
+      5.4569,
+      5.4548,
+      5.5333,
+      5.4937,
+      5.4862,
+      5.5671,
+      5.6244,
+      5.6604
+    ],
+    "out_dir": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/blind_eval_zero_context/outputs_test1_11step/m0_cli_default"
+  },
+  "speedups": {
+    "vs_m0_gpu_workflow": 2.86,
+    "vs_m0_gpu_incl_cold_spawn": 2.72,
+    "vs_m0_cli_metal": 3.03,
+    "vs_m0_cli_default": 6.64
+  },
+  "mean_warm_roi_ms": 981.2,
+  "quality_vs_m0_gpu": {
+    "step01": {
+      "psnr_db": 33.75,
+      "ssim": 0.9941,
+      "mae": 2.766,
+      "local_ssim_8x8": 0.9666
+    },
+    "step05": {
+      "psnr_db": 32.99,
+      "ssim": 0.993,
+      "mae": 2.929,
+      "local_ssim_8x8": 0.9647
+    },
+    "step06": {
+      "psnr_db": 33.75,
+      "ssim": 0.9941,
+      "mae": 2.817,
+      "local_ssim_8x8": 0.9678
+    },
+    "step07": {
+      "psnr_db": 33.87,
+      "ssim": 0.9943,
+      "mae": 2.793,
+      "local_ssim_8x8": 0.9681
+    },
+    "step08": {
+      "psnr_db": 32.78,
+      "ssim": 0.9925,
+      "mae": 2.914,
+      "local_ssim_8x8": 0.9647
+    },
+    "step09": {
+      "psnr_db": 29.99,
+      "ssim": 0.986,
+      "mae": 4.116,
+      "local_ssim_8x8": 0.9426
+    },
+    "step11": {
+      "psnr_db": 33.86,
+      "ssim": 0.9942,
+      "mae": 2.719,
+      "local_ssim_8x8": 0.9676
+    }
+  },
+  "mean_roi_psnr_db": 32.68,
+  "mean_roi_ssim": 0.992,
+  "mean_roi_local_ssim_8x8": 0.9616
+}

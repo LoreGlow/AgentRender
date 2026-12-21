@@ -1,0 +1,39 @@
+# Python & Packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.venv/
+venv/
+
+# OS & Editor Artifacts
+.DS_Store
+.vscode/
+.idea/
+
+# Runtime Outputs & Scratch
+agentrender_outputs/
+_archive_early_prototypes/
+
+# Large Benchmark Media Caches (JSON/MD reports remain tracked!)
+benchmark_suite/results/
+benchmark_suite/hd_results/
+benchmark_suite/video_results/
+benchmark_suite/closed_loop_results/
+benchmark_suite/v4_audited_results/part_*/
+blind_eval_zero_context/out_*/
+blind_eval_zero_context/outputs_*/
+
+# Large >100 MB Photogrammetry .blend Assets (host via GitHub Releases / Git LFS)
+benchmark_suite/scenes/S1_Outdoor_Foliage.blend
+benchmark_suite/scenes/S5_Mega_CathedralForest.blend
+
+# Allow tracked showcase media & visual identity assets
+!assets/*.png
+!comparison_gallery/*.png
+!comparison_gallery/promo_demo.mp4
+!benchmark_suite/v4_audited_results/v4_audit_results.json
+!benchmark_suite/v4_audited_results/v4_audit_report.md

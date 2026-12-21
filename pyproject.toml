@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentrender"
+version = "4.0.0"
+description = "AgentRender: Universal AI-Native 3D Rendering Acceleration Engine"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.9"
+authors = [{name = "AgentRender Authors"}]
+keywords = ["rendering", "ai-agent", "blender", "unreal-engine", "cycles", "3d", "acceleration"]
+dependencies = []
+
+[project.optional-dependencies]
+metrics = ["numpy", "Pillow"]
+dev = ["pytest", "numpy", "Pillow"]
+
+[project.scripts]
+agentrender = "agentrender.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["agentrender*"]
+
+[tool.setuptools.package-data]
+"agentrender" = ["native/*.metal", "native/*.mm", "native/*.sh", "native/*.metallib", "native/*.dylib"]

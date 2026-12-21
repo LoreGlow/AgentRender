@@ -1,0 +1,1902 @@
+{
+  "version": "4.0.0",
+  "total_benchmark_wall_s": 1018.26,
+  "provenance": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit",
+    "python": "3.9.6",
+    "blender_bin": "/Applications/Blender.app/Contents/MacOS/Blender",
+    "gpu_device": "Apple M5",
+    "rng_seed": 20261220,
+    "metallib_sha256": "005b98066304c052ec5d09fdc61453abeff5218d144ec3f82bfdce02df636c1a",
+    "dylib_sha256": "fdede307915c2866a0b04567dbdca9fd0d135313eda1667e9fecd02ddcafdea3"
+  },
+  "part_a_ablation": {
+    "scene": "unseen_cyber_temple.blend (440 objects -> 26 active + 420 reversibly virtualized)",
+    "resolution": "960x540",
+    "samples": 16,
+    "rng_seed": 20261220,
+    "daemon_spawn_and_compact_ms": 1064.0,
+    "device": "Apple M5",
+    "stages": [
+      {
+        "stage": "A0_ColdCLI_Subprocess",
+        "category": "baseline",
+        "cold_first_ms": 3365.84,
+        "warm_median_ms": 2714.02,
+        "warm_p95_ms": 3365.84,
+        "speedup_vs_persist_gpu": 0.37,
+        "speedup_vs_cold_cli": 1.0,
+        "quality_vs_m0_persist": {
+          "psnr_db": 66.54,
+          "rgba_psnr_db": 67.79,
+          "ssim": 0.9999,
+          "global_ssim": 1.0,
+          "mae": 0.014,
+          "max_abs_err": 1.0,
+          "pct_err_gt_20": 0.0,
+          "alpha_mae": 0.0,
+          "alpha_max_err": 0.0
+        }
+      },
+      {
+        "stage": "A1_Daemon_ColdSession (use_persistent_data=False)",
+        "category": "baseline",
+        "cold_first_ms": 2171.75,
+        "warm_median_ms": 2096.18,
+        "warm_p95_ms": 3384.98,
+        "speedup_vs_persist_gpu": 0.48,
+        "speedup_vs_cold_cli": 1.29,
+        "peak_rss_mb": 1489.98
+      },
+      {
+        "stage": "A2_Matched_PersistGPU (use_persistent_data=True + GPU OIDN)",
+        "category": "fair_matched_baseline",
+        "cold_first_ms": 1685.6,
+        "warm_median_ms": 1011.69,
+        "warm_p95_ms": 1537.08,
+        "speedup_vs_persist_gpu": 1.0,
+        "speedup_vs_cold_cli": 2.68,
+        "peak_rss_mb": 1489.98
+      },
+      {
+        "stage": "A3_AgentRender_Strict_Full (100% Res, 16spp, 12-Bounce + Reversible GPU Instancing + Parallel PNG)",
+        "category": "strict_unbiased",
+        "cold_first_ms": 1614.77,
+        "warm_median_ms": 1819.09,
+        "warm_p95_ms": 1970.71,
+        "speedup_vs_persist_gpu": 0.56,
+        "speedup_vs_cold_session": 1.15,
+        "speedup_vs_cold_cli": 1.49,
+        "quality_vs_m0_persist": {
+          "psnr_db": 62.81,
+          "rgba_psnr_db": 64.06,
+          "ssim": 0.9999,
+          "global_ssim": 1.0,
+          "mae": 0.033,
+          "max_abs_err": 17.0,
+          "pct_err_gt_20": 0.0,
+          "alpha_mae": 0.0,
+          "alpha_max_err": 0.0
+        },
+        "peak_rss_mb": 1144.19
+      },
+      {
+        "stage": "A4_AgentRender_Strict_BucketROI (100% Res, 16spp, 12-Bounce + 64px Quantized Shadow-ROI)",
+        "category": "strict_unbiased_local_edit",
+        "cold_first_ms": 605.73,
+        "warm_median_ms": 187.58,
+        "warm_p95_ms": 605.73,
+        "steady_buffer_reused_ms": 186.25,
+        "speedup_vs_persist_gpu": 5.39,
+        "steady_speedup_vs_persist_gpu": 5.43,
+        "speedup_vs_cold_session": 11.25,
+        "speedup_vs_cold_cli": 14.57,
+        "quality_vs_edited_m0_persist": {
+          "psnr_db": 49.76,
+          "rgba_psnr_db": 51.01,
+          "ssim": 0.9988,
+          "global_ssim": 0.9999,
+          "mae": 0.209,
+          "max_abs_err": 76.0,
+          "pct_err_gt_20": 0.000341,
+          "alpha_mae": 0.0,
+          "alpha_max_err": 0.0,
+          "regions": {
+            "inside_roi": {
+              "pixels": 49152,
+              "psnr_db": 48.87,
+              "ssim": 0.9964,
+              "mae": 0.571,
+              "max_abs_err": 13.0,
+              "pct_err_gt_20": 0.0
+            },
+            "seam_band_16px": {
+              "pixels": 14336,
+              "psnr_db": 51.97,
+              "ssim": 0.9982,
+              "mae": 0.303,
+              "max_abs_err": 11.0,
+              "pct_err_gt_20": 0.0
+            },
+            "outside_roi": {
+              "pixels": 461824,
+              "psnr_db": 49.83,
+              "ssim": 0.9991,
+              "mae": 0.171,
+              "max_abs_err": 76.0,
+              "pct_err_gt_20": 0.000383
+            }
+          }
+        },
+        "peak_rss_mb": 1144.19
+      },
+      {
+        "stage": "A5_AgentRender_Fast_Full (Bounded Approx: Variance SPP + Nyquist Metal Lanczos3+CAS)",
+        "category": "fast_bounded_approx",
+        "cold_first_ms": 803.65,
+        "warm_median_ms": 1005.34,
+        "warm_p95_ms": 1355.42,
+        "speedup_vs_persist_gpu": 1.01,
+        "speedup_vs_cold_session": 2.09,
+        "speedup_vs_cold_cli": 2.7,
+        "quality_vs_m0_persist": {
+          "psnr_db": 33.65,
+          "rgba_psnr_db": 34.9,
+          "ssim": 0.9668,
+          "global_ssim": 0.9939,
+          "mae": 2.822,
+          "max_abs_err": 127.0,
+          "pct_err_gt_20": 0.017602,
+          "alpha_mae": 0.0,
+          "alpha_max_err": 0.0
+        },
+        "peak_rss_mb": 1144.19
+      },
+      {
+        "stage": "A6_AgentRender_Fast_BucketROI (Bounded Approx Local Edit)",
+        "category": "fast_bounded_approx_local_edit",
+        "cold_first_ms": 408.55,
+        "warm_median_ms": 138.98,
+        "warm_p95_ms": 408.55,
+        "steady_buffer_reused_ms": 138.98,
+        "speedup_vs_persist_gpu": 7.28,
+        "steady_speedup_vs_persist_gpu": 7.28,
+        "speedup_vs_cold_cli": 19.53,
+        "quality_vs_edited_m0_persist": {
+          "psnr_db": 33.87,
+          "rgba_psnr_db": 35.12,
+          "ssim": 0.9674,
+          "global_ssim": 0.9942,
+          "mae": 2.721,
+          "max_abs_err": 136.0,
+          "pct_err_gt_20": 0.017257,
+          "alpha_mae": 0.0,
+          "alpha_max_err": 0.0,
+          "regions": {
+            "inside_roi": {
+              "pixels": 49152,
+              "psnr_db": 35.84,
+              "ssim": 0.9762,
+              "mae": 2.13,
+              "max_abs_err": 83.0,
+              "pct_err_gt_20": 0.01064
+            },
+            "seam_band_16px": {
+              "pixels": 14336,
+              "psnr_db": 36.49,
+              "ssim": 0.9774,
+              "mae": 2.201,
+              "max_abs_err": 45.0,
+              "pct_err_gt_20": 0.008789
+            },
+            "outside_roi": {
+              "pixels": 461824,
+              "psnr_db": 33.69,
+              "ssim": 0.9664,
+              "mae": 2.787,
+              "max_abs_err": 136.0,
+              "pct_err_gt_20": 0.018011
+            }
+          }
+        },
+        "peak_rss_mb": 1144.19
+      },
+      {
+        "stage": "A7_Native_Apple_M5_Hardware_RT_Preview (MTLAccelerationStructure BLAS+TLAS @ 960x540)",
+        "category": "interactive_hardware_rt_preview",
+        "cold_first_ms": 25.14,
+        "warm_median_ms": 12.88,
+        "warm_p95_ms": 23.38,
+        "speedup_vs_persist_gpu": 78.55,
+        "speedup_vs_cold_cli": 210.72,
+        "peak_rss_mb": 1144.19
+      }
+    ]
+  },
+  "part_b_workflows": [
+    {
+      "scene_id": "S1_Outdoor_Foliage",
+      "m0_persist_in_session_s": 32.372,
+      "m0_persist_incl_boot_s": 33.658,
+      "strict_in_session_s": 9.365,
+      "strict_incl_boot_s": 10.677,
+      "fast_in_session_s": 7.687,
+      "fast_incl_boot_s": 8.74,
+      "strict_speedup_in_session": 3.46,
+      "strict_speedup_incl_boot": 3.15,
+      "fast_speedup_in_session": 4.21,
+      "fast_speedup_incl_boot": 3.85,
+      "strict_edit2_vs_m0": {
+        "psnr_db": 36.45,
+        "rgba_psnr_db": 37.69,
+        "ssim": 0.995,
+        "global_ssim": 0.9981,
+        "mae": 1.586,
+        "max_abs_err": 65.0,
+        "pct_err_gt_20": 0.011046,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 98304,
+            "psnr_db": 33.67,
+            "ssim": 0.986,
+            "mae": 2.527,
+            "max_abs_err": 65.0,
+            "pct_err_gt_20": 0.03655
+          },
+          "seam_band_16px": {
+            "pixels": 18848,
+            "psnr_db": 40.84,
+            "ssim": 0.9933,
+            "mae": 1.019,
+            "max_abs_err": 46.0,
+            "pct_err_gt_20": 0.005253
+          },
+          "outside_roi": {
+            "pixels": 411232,
+            "psnr_db": 37.4,
+            "ssim": 0.9972,
+            "mae": 1.38,
+            "max_abs_err": 46.0,
+            "pct_err_gt_20": 0.005102
+          }
+        }
+      },
+      "strict_final_vs_m0": {
+        "psnr_db": 66.48,
+        "rgba_psnr_db": 67.73,
+        "ssim": 0.9999,
+        "global_ssim": 1.0,
+        "mae": 0.015,
+        "max_abs_err": 4.0,
+        "pct_err_gt_20": 0.0,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "fast_edit2_vs_m0": {
+        "psnr_db": 31.1,
+        "rgba_psnr_db": 32.35,
+        "ssim": 0.9579,
+        "global_ssim": 0.9937,
+        "mae": 3.393,
+        "max_abs_err": 180.0,
+        "pct_err_gt_20": 0.043542,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 98304,
+            "psnr_db": 27.05,
+            "ssim": 0.9363,
+            "mae": 5.161,
+            "max_abs_err": 180.0,
+            "pct_err_gt_20": 0.103831
+          },
+          "seam_band_16px": {
+            "pixels": 18848,
+            "psnr_db": 29.31,
+            "ssim": 0.9487,
+            "mae": 3.637,
+            "max_abs_err": 180.0,
+            "pct_err_gt_20": 0.05364
+          },
+          "outside_roi": {
+            "pixels": 411232,
+            "psnr_db": 33.06,
+            "ssim": 0.963,
+            "mae": 2.984,
+            "max_abs_err": 159.0,
+            "pct_err_gt_20": 0.029285
+          }
+        }
+      },
+      "fast_final_vs_m0": {
+        "psnr_db": 32.05,
+        "rgba_psnr_db": 33.3,
+        "ssim": 0.958,
+        "global_ssim": 0.9951,
+        "mae": 2.629,
+        "max_abs_err": 211.0,
+        "pct_err_gt_20": 0.026489,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "trajectories": {
+        "m0_persist_gpu": {
+          "method": "m0_persist_gpu",
+          "boot_plus_compact_s": 1.286,
+          "in_session_11step_s": 32.372,
+          "end_to_end_incl_boot_s": 33.658,
+          "step_times_ms": [
+            5943.25,
+            2959.84,
+            2846.56,
+            2987.87,
+            2687.66,
+            2631.95,
+            2668.46,
+            2628.63,
+            2338.88,
+            2355.21,
+            2323.21
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S1_Outdoor_Foliage/m0_persist_gpu/step09_edit1.png",
+          "edit1_roi": null,
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S1_Outdoor_Foliage/m0_persist_gpu/step10_edit2.png",
+          "edit2_roi": null,
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S1_Outdoor_Foliage/m0_persist_gpu/step11_final.png",
+          "peak_rss_mb": 1888.52
+        },
+        "ar_strict": {
+          "method": "ar_strict",
+          "boot_plus_compact_s": 1.312,
+          "in_session_11step_s": 9.365,
+          "end_to_end_incl_boot_s": 10.677,
+          "step_times_ms": [
+            4360.08,
+            214.6,
+            0.64,
+            0.42,
+            0.37,
+            617.59,
+            12.9,
+            11.69,
+            1266.67,
+            530.53,
+            2349.86
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S1_Outdoor_Foliage/ar_strict/step09_edit1.png",
+          "edit1_roi": [
+            0.36875,
+            0.0,
+            0.6354166666666666,
+            0.7111111111111111
+          ],
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S1_Outdoor_Foliage/ar_strict/step10_edit2.png",
+          "edit2_roi": [
+            0.3958333333333333,
+            0.003703703703703704,
+            0.6625,
+            0.7148148148148148
+          ],
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S1_Outdoor_Foliage/ar_strict/step11_final.png",
+          "peak_rss_mb": 2963.98
+        },
+        "ar_fast": {
+          "method": "ar_fast",
+          "boot_plus_compact_s": 1.052,
+          "in_session_11step_s": 7.687,
+          "end_to_end_incl_boot_s": 8.74,
+          "step_times_ms": [
+            3047.21,
+            259.29,
+            0.87,
+            0.44,
+            0.41,
+            671.42,
+            13.83,
+            13.28,
+            1516.86,
+            631.8,
+            1531.68
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S1_Outdoor_Foliage/ar_fast/step09_edit1.png",
+          "edit1_roi": [
+            0.36875,
+            0.0,
+            0.6354166666666666,
+            0.7111111111111111
+          ],
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S1_Outdoor_Foliage/ar_fast/step10_edit2.png",
+          "edit2_roi": [
+            0.3958333333333333,
+            0.003703703703703704,
+            0.6625,
+            0.7148148148148148
+          ],
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S1_Outdoor_Foliage/ar_fast/step11_final.png",
+          "peak_rss_mb": 2939.08
+        }
+      }
+    },
+    {
+      "scene_id": "S2_Indoor_CornellGlass",
+      "m0_persist_in_session_s": 10.876,
+      "m0_persist_incl_boot_s": 11.642,
+      "strict_in_session_s": 3.224,
+      "strict_incl_boot_s": 3.992,
+      "fast_in_session_s": 2.902,
+      "fast_incl_boot_s": 3.417,
+      "strict_speedup_in_session": 3.37,
+      "strict_speedup_incl_boot": 2.92,
+      "fast_speedup_in_session": 3.75,
+      "fast_speedup_incl_boot": 3.41,
+      "strict_edit2_vs_m0": {
+        "psnr_db": 52.61,
+        "rgba_psnr_db": 53.85,
+        "ssim": 0.9983,
+        "global_ssim": 0.9997,
+        "mae": 0.184,
+        "max_abs_err": 78.0,
+        "pct_err_gt_20": 0.000135,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 81920,
+            "psnr_db": 51.53,
+            "ssim": 0.995,
+            "mae": 0.423,
+            "max_abs_err": 9.0,
+            "pct_err_gt_20": 0.0
+          },
+          "seam_band_16px": {
+            "pixels": 18432,
+            "psnr_db": 54.93,
+            "ssim": 0.9979,
+            "mae": 0.203,
+            "max_abs_err": 3.0,
+            "pct_err_gt_20": 0.0
+          },
+          "outside_roi": {
+            "pixels": 427008,
+            "psnr_db": 52.78,
+            "ssim": 0.999,
+            "mae": 0.14,
+            "max_abs_err": 78.0,
+            "pct_err_gt_20": 0.000164
+          }
+        }
+      },
+      "strict_final_vs_m0": {
+        "psnr_db": 68.55,
+        "rgba_psnr_db": 69.8,
+        "ssim": 0.9999,
+        "global_ssim": 1.0,
+        "mae": 0.009,
+        "max_abs_err": 1.0,
+        "pct_err_gt_20": 0.0,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "fast_edit2_vs_m0": {
+        "psnr_db": 34.63,
+        "rgba_psnr_db": 35.88,
+        "ssim": 0.9921,
+        "global_ssim": 0.9947,
+        "mae": 4.247,
+        "max_abs_err": 83.0,
+        "pct_err_gt_20": 0.0005,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 81920,
+            "psnr_db": 36.03,
+            "ssim": 0.9903,
+            "mae": 3.689,
+            "max_abs_err": 53.0,
+            "pct_err_gt_20": 0.00011
+          },
+          "seam_band_16px": {
+            "pixels": 18432,
+            "psnr_db": 36.08,
+            "ssim": 0.9944,
+            "mae": 3.731,
+            "max_abs_err": 11.0,
+            "pct_err_gt_20": 0.0
+          },
+          "outside_roi": {
+            "pixels": 427008,
+            "psnr_db": 34.38,
+            "ssim": 0.9923,
+            "mae": 4.366,
+            "max_abs_err": 83.0,
+            "pct_err_gt_20": 0.000585
+          }
+        }
+      },
+      "fast_final_vs_m0": {
+        "psnr_db": 34.6,
+        "rgba_psnr_db": 35.85,
+        "ssim": 0.9921,
+        "global_ssim": 0.9949,
+        "mae": 4.275,
+        "max_abs_err": 61.0,
+        "pct_err_gt_20": 0.000488,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "trajectories": {
+        "m0_persist_gpu": {
+          "method": "m0_persist_gpu",
+          "boot_plus_compact_s": 0.766,
+          "in_session_11step_s": 10.876,
+          "end_to_end_incl_boot_s": 11.642,
+          "step_times_ms": [
+            1550.06,
+            965.12,
+            1000.4,
+            963.32,
+            948.21,
+            933.65,
+            849.51,
+            910.42,
+            943.98,
+            916.5,
+            894.84
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S2_Indoor_CornellGlass/m0_persist_gpu/step09_edit1.png",
+          "edit1_roi": null,
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S2_Indoor_CornellGlass/m0_persist_gpu/step10_edit2.png",
+          "edit2_roi": null,
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S2_Indoor_CornellGlass/m0_persist_gpu/step11_final.png",
+          "peak_rss_mb": 779.69
+        },
+        "ar_strict": {
+          "method": "ar_strict",
+          "boot_plus_compact_s": 0.767,
+          "in_session_11step_s": 3.224,
+          "end_to_end_incl_boot_s": 3.992,
+          "step_times_ms": [
+            1433.89,
+            0.64,
+            0.33,
+            0.27,
+            0.24,
+            10.76,
+            4.24,
+            3.99,
+            497.72,
+            218.9,
+            1053.19
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S2_Indoor_CornellGlass/ar_strict/step09_edit1.png",
+          "edit1_roi": [
+            0.190625,
+            0.26666666666666666,
+            0.5239583333333333,
+            0.7407407407407407
+          ],
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S2_Indoor_CornellGlass/ar_strict/step10_edit2.png",
+          "edit2_roi": [
+            0.19791666666666666,
+            0.2796296296296296,
+            0.53125,
+            0.7537037037037037
+          ],
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S2_Indoor_CornellGlass/ar_strict/step11_final.png",
+          "peak_rss_mb": 806.98
+        },
+        "ar_fast": {
+          "method": "ar_fast",
+          "boot_plus_compact_s": 0.515,
+          "in_session_11step_s": 2.902,
+          "end_to_end_incl_boot_s": 3.417,
+          "step_times_ms": [
+            1135.29,
+            0.83,
+            0.43,
+            0.46,
+            0.64,
+            13.22,
+            6.66,
+            7.11,
+            683.36,
+            245.87,
+            807.99
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S2_Indoor_CornellGlass/ar_fast/step09_edit1.png",
+          "edit1_roi": [
+            0.190625,
+            0.26666666666666666,
+            0.5239583333333333,
+            0.7407407407407407
+          ],
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S2_Indoor_CornellGlass/ar_fast/step10_edit2.png",
+          "edit2_roi": [
+            0.19791666666666666,
+            0.2796296296296296,
+            0.53125,
+            0.7537037037037037
+          ],
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S2_Indoor_CornellGlass/ar_fast/step11_final.png",
+          "peak_rss_mb": 635.84
+        }
+      }
+    },
+    {
+      "scene_id": "S5_Mega_CathedralForest",
+      "m0_persist_in_session_s": 17.541,
+      "m0_persist_incl_boot_s": 18.311,
+      "strict_in_session_s": 6.248,
+      "strict_incl_boot_s": 7.403,
+      "fast_in_session_s": 5.267,
+      "fast_incl_boot_s": 6.154,
+      "strict_speedup_in_session": 2.81,
+      "strict_speedup_incl_boot": 2.47,
+      "fast_speedup_in_session": 3.33,
+      "fast_speedup_incl_boot": 2.98,
+      "strict_edit2_vs_m0": {
+        "psnr_db": 59.03,
+        "rgba_psnr_db": 60.28,
+        "ssim": 0.9998,
+        "global_ssim": 1.0,
+        "mae": 0.052,
+        "max_abs_err": 27.0,
+        "pct_err_gt_20": 4e-06,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 16384,
+            "psnr_db": 46.02,
+            "ssim": 0.9949,
+            "mae": 0.723,
+            "max_abs_err": 27.0,
+            "pct_err_gt_20": 0.000122
+          },
+          "seam_band_16px": {
+            "pixels": 8192,
+            "psnr_db": 54.03,
+            "ssim": 0.999,
+            "mae": 0.173,
+            "max_abs_err": 8.0,
+            "pct_err_gt_20": 0.0
+          },
+          "outside_roi": {
+            "pixels": 497664,
+            "psnr_db": 63.23,
+            "ssim": 0.9999,
+            "mae": 0.03,
+            "max_abs_err": 11.0,
+            "pct_err_gt_20": 0.0
+          }
+        }
+      },
+      "strict_final_vs_m0": {
+        "psnr_db": 66.15,
+        "rgba_psnr_db": 67.4,
+        "ssim": 1.0,
+        "global_ssim": 1.0,
+        "mae": 0.016,
+        "max_abs_err": 2.0,
+        "pct_err_gt_20": 0.0,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "fast_edit2_vs_m0": {
+        "psnr_db": 30.87,
+        "rgba_psnr_db": 32.12,
+        "ssim": 0.9144,
+        "global_ssim": 0.9904,
+        "mae": 3.924,
+        "max_abs_err": 204.0,
+        "pct_err_gt_20": 0.046981,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 16384,
+            "psnr_db": 32.83,
+            "ssim": 0.9104,
+            "mae": 3.452,
+            "max_abs_err": 142.0,
+            "pct_err_gt_20": 0.020813
+          },
+          "seam_band_16px": {
+            "pixels": 8192,
+            "psnr_db": 33.98,
+            "ssim": 0.9289,
+            "mae": 2.953,
+            "max_abs_err": 59.0,
+            "pct_err_gt_20": 0.017334
+          },
+          "outside_roi": {
+            "pixels": 497664,
+            "psnr_db": 30.8,
+            "ssim": 0.9144,
+            "mae": 3.948,
+            "max_abs_err": 204.0,
+            "pct_err_gt_20": 0.048071
+          }
+        }
+      },
+      "fast_final_vs_m0": {
+        "psnr_db": 30.85,
+        "rgba_psnr_db": 32.1,
+        "ssim": 0.9138,
+        "global_ssim": 0.9904,
+        "mae": 3.938,
+        "max_abs_err": 204.0,
+        "pct_err_gt_20": 0.047307,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "trajectories": {
+        "m0_persist_gpu": {
+          "method": "m0_persist_gpu",
+          "boot_plus_compact_s": 0.77,
+          "in_session_11step_s": 17.541,
+          "end_to_end_incl_boot_s": 18.311,
+          "step_times_ms": [
+            3620.27,
+            1341.8,
+            1387.2,
+            1381.5,
+            1420.7,
+            1315.94,
+            1427.71,
+            1364.29,
+            1496.38,
+            1365.64,
+            1419.47
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S5_Mega_CathedralForest/m0_persist_gpu/step09_edit1.png",
+          "edit1_roi": null,
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S5_Mega_CathedralForest/m0_persist_gpu/step10_edit2.png",
+          "edit2_roi": null,
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S5_Mega_CathedralForest/m0_persist_gpu/step11_final.png",
+          "peak_rss_mb": 2644.97
+        },
+        "ar_strict": {
+          "method": "ar_strict",
+          "boot_plus_compact_s": 1.155,
+          "in_session_11step_s": 6.248,
+          "end_to_end_incl_boot_s": 7.403,
+          "step_times_ms": [
+            3206.58,
+            187.08,
+            0.75,
+            0.54,
+            0.5,
+            627.5,
+            16.21,
+            15.6,
+            484.41,
+            187.65,
+            1520.66
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S5_Mega_CathedralForest/ar_strict/step09_edit1.png",
+          "edit1_roi": [
+            0.4354166666666667,
+            0.32222222222222224,
+            0.56875,
+            0.5592592592592592
+          ],
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S5_Mega_CathedralForest/ar_strict/step10_edit2.png",
+          "edit2_roi": [
+            0.4375,
+            0.3277777777777778,
+            0.5708333333333333,
+            0.5648148148148148
+          ],
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S5_Mega_CathedralForest/ar_strict/step11_final.png",
+          "peak_rss_mb": 3062.53
+        },
+        "ar_fast": {
+          "method": "ar_fast",
+          "boot_plus_compact_s": 0.886,
+          "in_session_11step_s": 5.267,
+          "end_to_end_incl_boot_s": 6.154,
+          "step_times_ms": [
+            2485.11,
+            238.31,
+            0.92,
+            0.6,
+            0.56,
+            682.88,
+            21.02,
+            16.05,
+            584.06,
+            142.26,
+            1095.66
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S5_Mega_CathedralForest/ar_fast/step09_edit1.png",
+          "edit1_roi": [
+            0.4354166666666667,
+            0.32222222222222224,
+            0.56875,
+            0.5592592592592592
+          ],
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S5_Mega_CathedralForest/ar_fast/step10_edit2.png",
+          "edit2_roi": [
+            0.4375,
+            0.3277777777777778,
+            0.5708333333333333,
+            0.5648148148148148
+          ],
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S5_Mega_CathedralForest/ar_fast/step11_final.png",
+          "peak_rss_mb": 3053.09
+        }
+      }
+    },
+    {
+      "scene_id": "S6_Audit_StressLab",
+      "m0_persist_in_session_s": 22.908,
+      "m0_persist_incl_boot_s": 23.675,
+      "strict_in_session_s": 5.265,
+      "strict_incl_boot_s": 6.035,
+      "fast_in_session_s": 5.549,
+      "fast_incl_boot_s": 6.067,
+      "strict_speedup_in_session": 4.35,
+      "strict_speedup_incl_boot": 3.92,
+      "fast_speedup_in_session": 4.13,
+      "fast_speedup_incl_boot": 3.9,
+      "strict_edit2_vs_m0": {
+        "psnr_db": 34.52,
+        "rgba_psnr_db": 35.77,
+        "ssim": 0.9936,
+        "global_ssim": 0.9929,
+        "mae": 0.639,
+        "max_abs_err": 177.0,
+        "pct_err_gt_20": 0.002402,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 143360,
+            "psnr_db": 45.83,
+            "ssim": 0.9935,
+            "mae": 0.933,
+            "max_abs_err": 21.0,
+            "pct_err_gt_20": 7e-06
+          },
+          "seam_band_16px": {
+            "pixels": 24576,
+            "psnr_db": 47.75,
+            "ssim": 0.9963,
+            "mae": 0.586,
+            "max_abs_err": 15.0,
+            "pct_err_gt_20": 0.0
+          },
+          "outside_roi": {
+            "pixels": 362496,
+            "psnr_db": 33.06,
+            "ssim": 0.9935,
+            "mae": 0.531,
+            "max_abs_err": 177.0,
+            "pct_err_gt_20": 0.003432
+          }
+        }
+      },
+      "strict_final_vs_m0": {
+        "psnr_db": 68.79,
+        "rgba_psnr_db": 70.04,
+        "ssim": 1.0,
+        "global_ssim": 1.0,
+        "mae": 0.009,
+        "max_abs_err": 1.0,
+        "pct_err_gt_20": 0.0,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "fast_edit2_vs_m0": {
+        "psnr_db": 32.48,
+        "rgba_psnr_db": 33.73,
+        "ssim": 0.9645,
+        "global_ssim": 0.9891,
+        "mae": 2.891,
+        "max_abs_err": 177.0,
+        "pct_err_gt_20": 0.007043,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 143360,
+            "psnr_db": 36.53,
+            "ssim": 0.9703,
+            "mae": 3.026,
+            "max_abs_err": 86.0,
+            "pct_err_gt_20": 0.003062
+          },
+          "seam_band_16px": {
+            "pixels": 24576,
+            "psnr_db": 37.03,
+            "ssim": 0.9671,
+            "mae": 2.755,
+            "max_abs_err": 49.0,
+            "pct_err_gt_20": 0.002848
+          },
+          "outside_roi": {
+            "pixels": 362496,
+            "psnr_db": 31.46,
+            "ssim": 0.962,
+            "mae": 2.85,
+            "max_abs_err": 177.0,
+            "pct_err_gt_20": 0.008806
+          }
+        }
+      },
+      "fast_final_vs_m0": {
+        "psnr_db": 36.28,
+        "rgba_psnr_db": 37.53,
+        "ssim": 0.9677,
+        "global_ssim": 0.9957,
+        "mae": 2.518,
+        "max_abs_err": 148.0,
+        "pct_err_gt_20": 0.005164,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "trajectories": {
+        "m0_persist_gpu": {
+          "method": "m0_persist_gpu",
+          "boot_plus_compact_s": 0.767,
+          "in_session_11step_s": 22.908,
+          "end_to_end_incl_boot_s": 23.675,
+          "step_times_ms": [
+            3274.11,
+            2451.81,
+            2563.69,
+            2307.21,
+            2037.88,
+            1869.54,
+            1907.75,
+            1782.87,
+            1642.66,
+            1558.41,
+            1511.99
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S6_Audit_StressLab/m0_persist_gpu/step09_edit1.png",
+          "edit1_roi": null,
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S6_Audit_StressLab/m0_persist_gpu/step10_edit2.png",
+          "edit2_roi": null,
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S6_Audit_StressLab/m0_persist_gpu/step11_final.png",
+          "peak_rss_mb": 680.81
+        },
+        "ar_strict": {
+          "method": "ar_strict",
+          "boot_plus_compact_s": 0.771,
+          "in_session_11step_s": 5.265,
+          "end_to_end_incl_boot_s": 6.035,
+          "step_times_ms": [
+            2358.02,
+            0.95,
+            0.26,
+            0.25,
+            0.21,
+            14.11,
+            3.65,
+            3.81,
+            743.99,
+            459.97,
+            1679.33
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S6_Audit_StressLab/ar_strict/step09_edit1.png",
+          "edit1_roi": [
+            0.31666666666666665,
+            0.21666666666666667,
+            0.7833333333333333,
+            0.8092592592592592
+          ],
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S6_Audit_StressLab/ar_strict/step10_edit2.png",
+          "edit2_roi": [
+            0.328125,
+            0.23333333333333334,
+            0.7947916666666667,
+            0.825925925925926
+          ],
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S6_Audit_StressLab/ar_strict/step11_final.png",
+          "peak_rss_mb": 720.69
+        },
+        "ar_fast": {
+          "method": "ar_fast",
+          "boot_plus_compact_s": 0.519,
+          "in_session_11step_s": 5.549,
+          "end_to_end_incl_boot_s": 6.067,
+          "step_times_ms": [
+            2117.95,
+            1.04,
+            0.35,
+            0.26,
+            0.3,
+            16.49,
+            6.5,
+            6.99,
+            1050.66,
+            610.02,
+            1738.31
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S6_Audit_StressLab/ar_fast/step09_edit1.png",
+          "edit1_roi": [
+            0.31666666666666665,
+            0.21666666666666667,
+            0.7833333333333333,
+            0.8092592592592592
+          ],
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S6_Audit_StressLab/ar_fast/step10_edit2.png",
+          "edit2_roi": [
+            0.328125,
+            0.23333333333333334,
+            0.7947916666666667,
+            0.825925925925926
+          ],
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/S6_Audit_StressLab/ar_fast/step11_final.png",
+          "peak_rss_mb": 655.19
+        }
+      }
+    },
+    {
+      "scene_id": "Unseen_CyberTemple",
+      "m0_persist_in_session_s": 11.711,
+      "m0_persist_incl_boot_s": 12.481,
+      "strict_in_session_s": 3.388,
+      "strict_incl_boot_s": 4.185,
+      "fast_in_session_s": 2.368,
+      "fast_incl_boot_s": 2.913,
+      "strict_speedup_in_session": 3.46,
+      "strict_speedup_incl_boot": 2.98,
+      "fast_speedup_in_session": 4.95,
+      "fast_speedup_incl_boot": 4.28,
+      "strict_edit2_vs_m0": {
+        "psnr_db": 49.91,
+        "rgba_psnr_db": 51.15,
+        "ssim": 0.9987,
+        "global_ssim": 0.9999,
+        "mae": 0.228,
+        "max_abs_err": 94.0,
+        "pct_err_gt_20": 0.000303,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 49152,
+            "psnr_db": 46.22,
+            "ssim": 0.9953,
+            "mae": 0.748,
+            "max_abs_err": 20.0,
+            "pct_err_gt_20": 0.0
+          },
+          "seam_band_16px": {
+            "pixels": 14336,
+            "psnr_db": 51.08,
+            "ssim": 0.9981,
+            "mae": 0.292,
+            "max_abs_err": 28.0,
+            "pct_err_gt_20": 0.000209
+          },
+          "outside_roi": {
+            "pixels": 461824,
+            "psnr_db": 50.54,
+            "ssim": 0.9991,
+            "mae": 0.174,
+            "max_abs_err": 94.0,
+            "pct_err_gt_20": 0.000333
+          }
+        }
+      },
+      "strict_final_vs_m0": {
+        "psnr_db": 62.86,
+        "rgba_psnr_db": 64.11,
+        "ssim": 0.9999,
+        "global_ssim": 1.0,
+        "mae": 0.032,
+        "max_abs_err": 17.0,
+        "pct_err_gt_20": 0.0,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "fast_edit2_vs_m0": {
+        "psnr_db": 33.9,
+        "rgba_psnr_db": 35.15,
+        "ssim": 0.9677,
+        "global_ssim": 0.9943,
+        "mae": 2.729,
+        "max_abs_err": 134.0,
+        "pct_err_gt_20": 0.01697,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 49152,
+            "psnr_db": 36.0,
+            "ssim": 0.9784,
+            "mae": 2.124,
+            "max_abs_err": 67.0,
+            "pct_err_gt_20": 0.009501
+          },
+          "seam_band_16px": {
+            "pixels": 14336,
+            "psnr_db": 36.42,
+            "ssim": 0.9795,
+            "mae": 1.943,
+            "max_abs_err": 72.0,
+            "pct_err_gt_20": 0.006557
+          },
+          "outside_roi": {
+            "pixels": 461824,
+            "psnr_db": 33.71,
+            "ssim": 0.9664,
+            "mae": 2.799,
+            "max_abs_err": 134.0,
+            "pct_err_gt_20": 0.017892
+          }
+        }
+      },
+      "fast_final_vs_m0": {
+        "psnr_db": 33.77,
+        "rgba_psnr_db": 35.02,
+        "ssim": 0.967,
+        "global_ssim": 0.9941,
+        "mae": 2.759,
+        "max_abs_err": 135.0,
+        "pct_err_gt_20": 0.017546,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "trajectories": {
+        "m0_persist_gpu": {
+          "method": "m0_persist_gpu",
+          "boot_plus_compact_s": 0.77,
+          "in_session_11step_s": 11.711,
+          "end_to_end_incl_boot_s": 12.481,
+          "step_times_ms": [
+            1759.11,
+            1039.29,
+            1022.85,
+            914.58,
+            1025.56,
+            987.03,
+            1007.81,
+            1010.5,
+            970.91,
+            950.97,
+            1022.1
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/Unseen_CyberTemple/m0_persist_gpu/step09_edit1.png",
+          "edit1_roi": null,
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/Unseen_CyberTemple/m0_persist_gpu/step10_edit2.png",
+          "edit2_roi": null,
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/Unseen_CyberTemple/m0_persist_gpu/step11_final.png",
+          "peak_rss_mb": 1154.31
+        },
+        "ar_strict": {
+          "method": "ar_strict",
+          "boot_plus_compact_s": 0.797,
+          "in_session_11step_s": 3.388,
+          "end_to_end_incl_boot_s": 4.185,
+          "step_times_ms": [
+            1601.59,
+            0.89,
+            0.38,
+            0.31,
+            0.31,
+            33.63,
+            7.63,
+            7.09,
+            476.88,
+            170.1,
+            1089.07
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/Unseen_CyberTemple/ar_strict/step09_edit1.png",
+          "edit1_roi": [
+            0.3729166666666667,
+            0.48518518518518516,
+            0.6395833333333333,
+            0.8407407407407408
+          ],
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/Unseen_CyberTemple/ar_strict/step10_edit2.png",
+          "edit2_roi": [
+            0.3802083333333333,
+            0.4962962962962963,
+            0.646875,
+            0.8518518518518519
+          ],
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/Unseen_CyberTemple/ar_strict/step11_final.png",
+          "peak_rss_mb": 1145.97
+        },
+        "ar_fast": {
+          "method": "ar_fast",
+          "boot_plus_compact_s": 0.545,
+          "in_session_11step_s": 2.368,
+          "end_to_end_incl_boot_s": 2.913,
+          "step_times_ms": [
+            1131.36,
+            0.84,
+            0.35,
+            0.39,
+            0.36,
+            23.66,
+            7.13,
+            8.29,
+            378.5,
+            125.45,
+            691.39
+          ],
+          "edit1_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/Unseen_CyberTemple/ar_fast/step09_edit1.png",
+          "edit1_roi": [
+            0.3729166666666667,
+            0.48518518518518516,
+            0.6395833333333333,
+            0.8407407407407408
+          ],
+          "edit2_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/Unseen_CyberTemple/ar_fast/step10_edit2.png",
+          "edit2_roi": [
+            0.3802083333333333,
+            0.4962962962962963,
+            0.646875,
+            0.8518518518518519
+          ],
+          "final_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_b_workflows/Unseen_CyberTemple/ar_fast/step11_final.png",
+          "peak_rss_mb": 1121.56
+        }
+      }
+    }
+  ],
+  "part_c_hd_1080p": [
+    {
+      "scene_id": "S1_Outdoor_Foliage",
+      "resolution": "1920x1080",
+      "samples": 64,
+      "m0_cold_s": 29.14,
+      "m0_persist_edit_s": 24.73,
+      "strict_full_s": 26.16,
+      "strict_roi_edit_s": 5.12,
+      "fast_full_s": 7.91,
+      "fast_roi_edit_s": 3.32,
+      "roi_area_frac": 0.1738,
+      "strict_roi_speedup_vs_persist": 4.83,
+      "strict_roi_speedup_vs_cold": 5.7,
+      "fast_full_speedup_vs_persist": 3.26,
+      "fast_roi_speedup_vs_persist": 7.45,
+      "fast_roi_speedup_vs_cold": 8.78,
+      "strict_full_quality": {
+        "psnr_db": 66.86,
+        "rgba_psnr_db": 68.11,
+        "ssim": 0.9999,
+        "global_ssim": 1.0,
+        "mae": 0.013,
+        "max_abs_err": 1.0,
+        "pct_err_gt_20": 0.0,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "strict_roi_regional_quality": {
+        "psnr_db": 37.66,
+        "rgba_psnr_db": 38.91,
+        "ssim": 0.9963,
+        "global_ssim": 0.9986,
+        "mae": 1.312,
+        "max_abs_err": 72.0,
+        "pct_err_gt_20": 0.007082,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 360448,
+            "psnr_db": 33.75,
+            "ssim": 0.9871,
+            "mae": 2.305,
+            "max_abs_err": 72.0,
+            "pct_err_gt_20": 0.040697
+          },
+          "seam_band_16px": {
+            "pixels": 34688,
+            "psnr_db": 43.02,
+            "ssim": 0.9971,
+            "mae": 0.842,
+            "max_abs_err": 20.0,
+            "pct_err_gt_20": 0.0
+          },
+          "outside_roi": {
+            "pixels": 1697664,
+            "psnr_db": 39.23,
+            "ssim": 0.9982,
+            "mae": 1.108,
+            "max_abs_err": 25.0,
+            "pct_err_gt_20": 9e-06
+          }
+        }
+      },
+      "fast_full_quality": {
+        "psnr_db": 36.94,
+        "rgba_psnr_db": 38.19,
+        "ssim": 0.9795,
+        "global_ssim": 0.9985,
+        "mae": 1.583,
+        "max_abs_err": 228.0,
+        "pct_err_gt_20": 0.008281,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "fast_roi_regional_quality": {
+        "psnr_db": 35.02,
+        "rgba_psnr_db": 36.26,
+        "ssim": 0.9792,
+        "global_ssim": 0.9975,
+        "mae": 2.259,
+        "max_abs_err": 186.0,
+        "pct_err_gt_20": 0.01367,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 360448,
+            "psnr_db": 30.6,
+            "ssim": 0.9654,
+            "mae": 3.547,
+            "max_abs_err": 186.0,
+            "pct_err_gt_20": 0.066417
+          },
+          "seam_band_16px": {
+            "pixels": 34688,
+            "psnr_db": 36.6,
+            "ssim": 0.9794,
+            "mae": 1.83,
+            "max_abs_err": 85.0,
+            "pct_err_gt_20": 0.009917
+          },
+          "outside_roi": {
+            "pixels": 1697664,
+            "psnr_db": 37.01,
+            "ssim": 0.982,
+            "mae": 1.994,
+            "max_abs_err": 120.0,
+            "pct_err_gt_20": 0.002587
+          }
+        }
+      },
+      "transparent_rgba_1080p_audit": null,
+      "paths": {
+        "m0_persist_edited": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_c_hd_1080p/S1_Outdoor_Foliage/m0_persist_edited.png",
+        "strict_edited_roi": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_c_hd_1080p/S1_Outdoor_Foliage/strict_edited_roi.png",
+        "fast_edited_roi": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_c_hd_1080p/S1_Outdoor_Foliage/fast_edited_roi.png"
+      }
+    },
+    {
+      "scene_id": "S5_Mega_CathedralForest",
+      "resolution": "1920x1080",
+      "samples": 64,
+      "m0_cold_s": 22.81,
+      "m0_persist_edit_s": 17.52,
+      "strict_full_s": 19.66,
+      "strict_roi_edit_s": 0.81,
+      "fast_full_s": 5.62,
+      "fast_roi_edit_s": 0.66,
+      "roi_area_frac": 0.0178,
+      "strict_roi_speedup_vs_persist": 21.68,
+      "strict_roi_speedup_vs_cold": 28.22,
+      "fast_full_speedup_vs_persist": 3.37,
+      "fast_roi_speedup_vs_persist": 26.57,
+      "fast_roi_speedup_vs_cold": 34.6,
+      "strict_full_quality": {
+        "psnr_db": 66.06,
+        "rgba_psnr_db": 67.31,
+        "ssim": 0.9999,
+        "global_ssim": 1.0,
+        "mae": 0.016,
+        "max_abs_err": 1.0,
+        "pct_err_gt_20": 0.0,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "strict_roi_regional_quality": {
+        "psnr_db": 61.3,
+        "rgba_psnr_db": 62.55,
+        "ssim": 0.9998,
+        "global_ssim": 1.0,
+        "mae": 0.037,
+        "max_abs_err": 28.0,
+        "pct_err_gt_20": 2e-06,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 36864,
+            "psnr_db": 47.69,
+            "ssim": 0.9954,
+            "mae": 0.603,
+            "max_abs_err": 28.0,
+            "pct_err_gt_20": 8.1e-05
+          },
+          "seam_band_16px": {
+            "pixels": 12288,
+            "psnr_db": 56.14,
+            "ssim": 0.9993,
+            "mae": 0.113,
+            "max_abs_err": 8.0,
+            "pct_err_gt_20": 0.0
+          },
+          "outside_roi": {
+            "pixels": 2030336,
+            "psnr_db": 63.49,
+            "ssim": 0.9999,
+            "mae": 0.027,
+            "max_abs_err": 23.0,
+            "pct_err_gt_20": 0.0
+          }
+        }
+      },
+      "fast_full_quality": {
+        "psnr_db": 31.8,
+        "rgba_psnr_db": 33.05,
+        "ssim": 0.9186,
+        "global_ssim": 0.9923,
+        "mae": 3.392,
+        "max_abs_err": 203.0,
+        "pct_err_gt_20": 0.035626,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "fast_roi_regional_quality": {
+        "psnr_db": 31.83,
+        "rgba_psnr_db": 33.08,
+        "ssim": 0.9194,
+        "global_ssim": 0.9924,
+        "mae": 3.376,
+        "max_abs_err": 203.0,
+        "pct_err_gt_20": 0.035289,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 36864,
+            "psnr_db": 34.07,
+            "ssim": 0.9158,
+            "mae": 2.93,
+            "max_abs_err": 98.0,
+            "pct_err_gt_20": 0.014865
+          },
+          "seam_band_16px": {
+            "pixels": 12288,
+            "psnr_db": 34.51,
+            "ssim": 0.9157,
+            "mae": 2.888,
+            "max_abs_err": 67.0,
+            "pct_err_gt_20": 0.010579
+          },
+          "outside_roi": {
+            "pixels": 2030336,
+            "psnr_db": 31.8,
+            "ssim": 0.9195,
+            "mae": 3.385,
+            "max_abs_err": 203.0,
+            "pct_err_gt_20": 0.035737
+          }
+        }
+      },
+      "transparent_rgba_1080p_audit": null,
+      "paths": {
+        "m0_persist_edited": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_c_hd_1080p/S5_Mega_CathedralForest/m0_persist_edited.png",
+        "strict_edited_roi": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_c_hd_1080p/S5_Mega_CathedralForest/strict_edited_roi.png",
+        "fast_edited_roi": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_c_hd_1080p/S5_Mega_CathedralForest/fast_edited_roi.png"
+      }
+    },
+    {
+      "scene_id": "S6_Audit_StressLab",
+      "resolution": "1920x1080",
+      "samples": 64,
+      "m0_cold_s": 22.08,
+      "m0_persist_edit_s": 18.95,
+      "strict_full_s": 20.1,
+      "strict_roi_edit_s": 5.6,
+      "fast_full_s": 7.67,
+      "fast_roi_edit_s": 2.54,
+      "roi_area_frac": 0.2765,
+      "strict_roi_speedup_vs_persist": 3.38,
+      "strict_roi_speedup_vs_cold": 3.94,
+      "fast_full_speedup_vs_persist": 2.62,
+      "fast_roi_speedup_vs_persist": 7.47,
+      "fast_roi_speedup_vs_cold": 8.7,
+      "strict_full_quality": {
+        "psnr_db": 68.5,
+        "rgba_psnr_db": 69.75,
+        "ssim": 0.9999,
+        "global_ssim": 1.0,
+        "mae": 0.009,
+        "max_abs_err": 1.0,
+        "pct_err_gt_20": 0.0,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "strict_roi_regional_quality": {
+        "psnr_db": 37.12,
+        "rgba_psnr_db": 38.37,
+        "ssim": 0.9963,
+        "global_ssim": 0.9961,
+        "mae": 0.406,
+        "max_abs_err": 181.0,
+        "pct_err_gt_20": 0.001078,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 573440,
+            "psnr_db": 47.49,
+            "ssim": 0.9948,
+            "mae": 0.736,
+            "max_abs_err": 28.0,
+            "pct_err_gt_20": 3e-06
+          },
+          "seam_band_16px": {
+            "pixels": 49152,
+            "psnr_db": 52.15,
+            "ssim": 0.9983,
+            "mae": 0.218,
+            "max_abs_err": 20.0,
+            "pct_err_gt_20": 0.0
+          },
+          "outside_roi": {
+            "pixels": 1475328,
+            "psnr_db": 35.75,
+            "ssim": 0.9968,
+            "mae": 0.283,
+            "max_abs_err": 181.0,
+            "pct_err_gt_20": 0.001514
+          }
+        }
+      },
+      "fast_full_quality": {
+        "psnr_db": 39.04,
+        "rgba_psnr_db": 40.29,
+        "ssim": 0.9765,
+        "global_ssim": 0.9979,
+        "mae": 2.061,
+        "max_abs_err": 103.0,
+        "pct_err_gt_20": 0.001842,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "fast_roi_regional_quality": {
+        "psnr_db": 35.09,
+        "rgba_psnr_db": 36.34,
+        "ssim": 0.9757,
+        "global_ssim": 0.9942,
+        "mae": 2.246,
+        "max_abs_err": 188.0,
+        "pct_err_gt_20": 0.002502,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 573440,
+            "psnr_db": 39.47,
+            "ssim": 0.9809,
+            "mae": 2.273,
+            "max_abs_err": 82.0,
+            "pct_err_gt_20": 0.000448
+          },
+          "seam_band_16px": {
+            "pixels": 49152,
+            "psnr_db": 39.04,
+            "ssim": 0.9768,
+            "mae": 2.094,
+            "max_abs_err": 82.0,
+            "pct_err_gt_20": 0.001729
+          },
+          "outside_roi": {
+            "pixels": 1475328,
+            "psnr_db": 34.1,
+            "ssim": 0.9737,
+            "mae": 2.239,
+            "max_abs_err": 188.0,
+            "pct_err_gt_20": 0.003312
+          }
+        }
+      },
+      "transparent_rgba_1080p_audit": {
+        "psnr_db": 37.13,
+        "rgba_psnr_db": 38.38,
+        "ssim": 0.9963,
+        "global_ssim": 0.9961,
+        "mae": 0.363,
+        "max_abs_err": 181.0,
+        "pct_err_gt_20": 0.001077,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 4.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 573440,
+            "psnr_db": 48.03,
+            "ssim": 0.9948,
+            "mae": 0.582,
+            "max_abs_err": 28.0,
+            "pct_err_gt_20": 3e-06
+          },
+          "seam_band_16px": {
+            "pixels": 49152,
+            "psnr_db": 51.35,
+            "ssim": 0.998,
+            "mae": 0.217,
+            "max_abs_err": 20.0,
+            "pct_err_gt_20": 0.0
+          },
+          "outside_roi": {
+            "pixels": 1475328,
+            "psnr_db": 35.75,
+            "ssim": 0.9968,
+            "mae": 0.283,
+            "max_abs_err": 181.0,
+            "pct_err_gt_20": 0.001513
+          }
+        }
+      },
+      "paths": {
+        "m0_persist_edited": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_c_hd_1080p/S6_Audit_StressLab/m0_persist_edited.png",
+        "strict_edited_roi": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_c_hd_1080p/S6_Audit_StressLab/strict_edited_roi.png",
+        "fast_edited_roi": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_c_hd_1080p/S6_Audit_StressLab/fast_edited_roi.png"
+      }
+    },
+    {
+      "scene_id": "Unseen_CyberTemple",
+      "resolution": "1920x1080",
+      "samples": 64,
+      "m0_cold_s": 21.97,
+      "m0_persist_edit_s": 13.52,
+      "strict_full_s": 13.46,
+      "strict_roi_edit_s": 1.41,
+      "fast_full_s": 3.71,
+      "fast_roi_edit_s": 1.02,
+      "roi_area_frac": 0.083,
+      "strict_roi_speedup_vs_persist": 9.59,
+      "strict_roi_speedup_vs_cold": 15.58,
+      "fast_full_speedup_vs_persist": 4.0,
+      "fast_roi_speedup_vs_persist": 13.3,
+      "fast_roi_speedup_vs_cold": 21.61,
+      "strict_full_quality": {
+        "psnr_db": 64.08,
+        "rgba_psnr_db": 65.33,
+        "ssim": 0.9999,
+        "global_ssim": 1.0,
+        "mae": 0.025,
+        "max_abs_err": 5.0,
+        "pct_err_gt_20": 0.0,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "strict_roi_regional_quality": {
+        "psnr_db": 51.42,
+        "rgba_psnr_db": 52.67,
+        "ssim": 0.999,
+        "global_ssim": 0.9999,
+        "mae": 0.144,
+        "max_abs_err": 103.0,
+        "pct_err_gt_20": 0.000256,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 172032,
+            "psnr_db": 51.72,
+            "ssim": 0.9963,
+            "mae": 0.411,
+            "max_abs_err": 8.0,
+            "pct_err_gt_20": 0.0
+          },
+          "seam_band_16px": {
+            "pixels": 26624,
+            "psnr_db": 56.88,
+            "ssim": 0.9991,
+            "mae": 0.13,
+            "max_abs_err": 3.0,
+            "pct_err_gt_20": 0.0
+          },
+          "outside_roi": {
+            "pixels": 1888000,
+            "psnr_db": 51.36,
+            "ssim": 0.9992,
+            "mae": 0.121,
+            "max_abs_err": 103.0,
+            "pct_err_gt_20": 0.000281
+          }
+        }
+      },
+      "fast_full_quality": {
+        "psnr_db": 36.63,
+        "rgba_psnr_db": 37.88,
+        "ssim": 0.9799,
+        "global_ssim": 0.9971,
+        "mae": 1.875,
+        "max_abs_err": 122.0,
+        "pct_err_gt_20": 0.007697,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0
+      },
+      "fast_roi_regional_quality": {
+        "psnr_db": 36.86,
+        "rgba_psnr_db": 38.11,
+        "ssim": 0.9805,
+        "global_ssim": 0.9972,
+        "mae": 1.843,
+        "max_abs_err": 122.0,
+        "pct_err_gt_20": 0.007091,
+        "alpha_mae": 0.0,
+        "alpha_max_err": 0.0,
+        "regions": {
+          "inside_roi": {
+            "pixels": 172032,
+            "psnr_db": 40.4,
+            "ssim": 0.989,
+            "mae": 1.333,
+            "max_abs_err": 61.0,
+            "pct_err_gt_20": 0.001819
+          },
+          "seam_band_16px": {
+            "pixels": 26624,
+            "psnr_db": 38.62,
+            "ssim": 0.9864,
+            "mae": 1.451,
+            "max_abs_err": 88.0,
+            "pct_err_gt_20": 0.003606
+          },
+          "outside_roi": {
+            "pixels": 1888000,
+            "psnr_db": 36.63,
+            "ssim": 0.9797,
+            "mae": 1.892,
+            "max_abs_err": 122.0,
+            "pct_err_gt_20": 0.007603
+          }
+        }
+      },
+      "transparent_rgba_1080p_audit": null,
+      "paths": {
+        "m0_persist_edited": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_c_hd_1080p/Unseen_CyberTemple/m0_persist_edited.png",
+        "strict_edited_roi": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_c_hd_1080p/Unseen_CyberTemple/strict_edited_roi.png",
+        "fast_edited_roi": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/benchmark_suite/v4_audited_results/part_c_hd_1080p/Unseen_CyberTemple/fast_edited_roi.png"
+      }
+    }
+  ],
+  "part_d_video": [
+    {
+      "task_id": "V1_StaticCam_RoundTrip_StressLab",
+      "desc": "Static camera + round-trip sinusoidal gold torus casting moving shadows near mirror/glass/wires",
+      "resolution": "1280x720",
+      "frames": 12,
+      "samples": 24,
+      "m0_cold_s": 69.2,
+      "m0_persist_s": 48.55,
+      "video_auto_strict_s": 23.26,
+      "video_auto_strict_selected_backend": "video_temporal_roi",
+      "video_auto_fast_s": 12.46,
+      "video_auto_fast_selected_backend": "video_temporal_roi",
+      "detected_motion_regime": {
+        "camera_moves": false,
+        "moving_objects": [
+          "Hero_Target"
+        ],
+        "global_env_animates": false
+      },
+      "strict_speedup_vs_persist": 2.09,
+      "strict_speedup_vs_cold": 2.97,
+      "fast_speedup_vs_persist": 3.9,
+      "fast_speedup_vs_cold": 5.56,
+      "strict_png_temporal_metrics": {
+        "frames": 12,
+        "mean_psnr_db": 37.06,
+        "min_psnr_db": 32.28,
+        "mean_sliding_ssim": 0.9889,
+        "min_sliding_ssim": 0.9832,
+        "mean_pct_err_gt_20": 0.004213,
+        "temporal_delta_psnr_db": 40.17
+      },
+      "fast_png_temporal_metrics": {
+        "frames": 12,
+        "mean_psnr_db": 34.46,
+        "min_psnr_db": 31.33,
+        "mean_sliding_ssim": 0.9678,
+        "min_sliding_ssim": 0.9633,
+        "mean_pct_err_gt_20": 0.006076,
+        "temporal_delta_psnr_db": 39.99
+      },
+      "strict_decoded_mp4_vs_raw_ref": {
+        "frames": 12,
+        "mean_psnr_db": 24.99,
+        "min_psnr_db": 24.78,
+        "mean_sliding_ssim": 0.8006,
+        "min_sliding_ssim": 0.7955,
+        "mean_pct_err_gt_20": 0.035535,
+        "temporal_delta_psnr_db": 38.19
+      },
+      "fast_decoded_mp4_vs_raw_ref": {
+        "frames": 12,
+        "mean_psnr_db": 25.72,
+        "min_psnr_db": 25.44,
+        "mean_sliding_ssim": 0.8562,
+        "min_sliding_ssim": 0.8521,
+        "mean_pct_err_gt_20": 0.032527,
+        "temporal_delta_psnr_db": 38.03
+      },
+      "baseline_mp4_h264_codec_ceiling": {
+        "frames": 12,
+        "mean_psnr_db": 25.12,
+        "min_psnr_db": 25.07,
+        "mean_sliding_ssim": 0.8023,
+        "min_sliding_ssim": 0.7991,
+        "mean_pct_err_gt_20": 0.024478,
+        "temporal_delta_psnr_db": 42.26
+      },
+      "peak_rss_mb": 695.73
+    },
+    {
+      "task_id": "V2_MovingCam_Dolly_StressLab",
+      "desc": "Moving camera dolly across chrome mirror, dielectric glass sphere, 6 thin wires & 60 columns",
+      "resolution": "1280x720",
+      "frames": 12,
+      "samples": 24,
+      "m0_cold_s": 68.6,
+      "m0_persist_s": 47.89,
+      "video_auto_strict_s": 50.92,
+      "video_auto_strict_selected_backend": "video_opt",
+      "video_auto_fast_s": 15.38,
+      "video_auto_fast_selected_backend": "video_hybrid_metal",
+      "detected_motion_regime": {
+        "camera_moves": true,
+        "moving_objects": [],
+        "global_env_animates": false
+      },
+      "strict_speedup_vs_persist": 0.94,
+      "strict_speedup_vs_cold": 1.35,
+      "fast_speedup_vs_persist": 3.11,
+      "fast_speedup_vs_cold": 4.46,
+      "strict_png_temporal_metrics": {
+        "frames": 12,
+        "mean_psnr_db": 42.31,
+        "min_psnr_db": 41.89,
+        "mean_sliding_ssim": 0.9932,
+        "min_sliding_ssim": 0.9927,
+        "mean_pct_err_gt_20": 0.001951,
+        "temporal_delta_psnr_db": 40.42
+      },
+      "fast_png_temporal_metrics": {
+        "frames": 12,
+        "mean_psnr_db": 33.87,
+        "min_psnr_db": 32.1,
+        "mean_sliding_ssim": 0.9569,
+        "min_sliding_ssim": 0.9473,
+        "mean_pct_err_gt_20": 0.010269,
+        "temporal_delta_psnr_db": 33.74
+      },
+      "strict_decoded_mp4_vs_raw_ref": {
+        "frames": 12,
+        "mean_psnr_db": 25.07,
+        "min_psnr_db": 25.06,
+        "mean_sliding_ssim": 0.7907,
+        "min_sliding_ssim": 0.7848,
+        "mean_pct_err_gt_20": 0.029669,
+        "temporal_delta_psnr_db": 38.35
+      },
+      "fast_decoded_mp4_vs_raw_ref": {
+        "frames": 12,
+        "mean_psnr_db": 25.49,
+        "min_psnr_db": 25.25,
+        "mean_sliding_ssim": 0.843,
+        "min_sliding_ssim": 0.8353,
+        "mean_pct_err_gt_20": 0.034491,
+        "temporal_delta_psnr_db": 33.4
+      },
+      "baseline_mp4_h264_codec_ceiling": {
+        "frames": 12,
+        "mean_psnr_db": 25.13,
+        "min_psnr_db": 25.13,
+        "mean_sliding_ssim": 0.794,
+        "min_sliding_ssim": 0.7886,
+        "mean_pct_err_gt_20": 0.024777,
+        "temporal_delta_psnr_db": 41.56
+      },
+      "peak_rss_mb": 688.73
+    }
+  ]
+}

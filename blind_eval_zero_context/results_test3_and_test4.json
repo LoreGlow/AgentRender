@@ -1,0 +1,289 @@
+{
+  "test3_video": {
+    "test3a_primary": {
+      "tag": "static_cam_anim_objs",
+      "auto_selected_mode": "video_temporal_roi",
+      "compaction": {
+        "ok": true,
+        "before": 440,
+        "after": 23,
+        "gpu_instanced": 420,
+        "gpu_carriers": 7,
+        "merged": 432,
+        "ms": 32.69
+      },
+      "m0_gpu_sec": 43.6177,
+      "agentrender_video_auto_sec": 7.7018,
+      "speedup_vs_m0_gpu": 5.66,
+      "mp4_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/blind_eval_zero_context/outputs_test3_video/static_cam_anim_objs/agentrender/ar_static_cam_anim_objs.mp4",
+      "mp4_exists": true,
+      "mp4_bytes": 222481,
+      "mean_roi_area_frac": 0.3039,
+      "mean_psnr_db": 31.99,
+      "min_psnr_db": 30.4,
+      "max_psnr_db": 34.42,
+      "mean_ssim": 0.9905,
+      "mean_local_ssim_8x8": 0.9598,
+      "per_frame_metrics": [
+        {
+          "psnr_db": 34.42,
+          "ssim": 0.995,
+          "mae": 2.52,
+          "local_ssim_8x8": 0.9686,
+          "frame": 1
+        },
+        {
+          "psnr_db": 30.88,
+          "ssim": 0.9887,
+          "mae": 3.195,
+          "local_ssim_8x8": 0.954,
+          "frame": 2
+        },
+        {
+          "psnr_db": 30.58,
+          "ssim": 0.9879,
+          "mae": 3.294,
+          "local_ssim_8x8": 0.9544,
+          "frame": 3
+        },
+        {
+          "psnr_db": 30.4,
+          "ssim": 0.9873,
+          "mae": 3.326,
+          "local_ssim_8x8": 0.9544,
+          "frame": 4
+        },
+        {
+          "psnr_db": 30.41,
+          "ssim": 0.9871,
+          "mae": 3.32,
+          "local_ssim_8x8": 0.954,
+          "frame": 5
+        },
+        {
+          "psnr_db": 30.8,
+          "ssim": 0.9881,
+          "mae": 3.249,
+          "local_ssim_8x8": 0.9538,
+          "frame": 6
+        },
+        {
+          "psnr_db": 33.06,
+          "ssim": 0.9929,
+          "mae": 2.795,
+          "local_ssim_8x8": 0.9648,
+          "frame": 7
+        },
+        {
+          "psnr_db": 30.83,
+          "ssim": 0.9881,
+          "mae": 3.238,
+          "local_ssim_8x8": 0.9533,
+          "frame": 8
+        },
+        {
+          "psnr_db": 33.66,
+          "ssim": 0.9939,
+          "mae": 2.71,
+          "local_ssim_8x8": 0.9677,
+          "frame": 9
+        },
+        {
+          "psnr_db": 31.01,
+          "ssim": 0.9885,
+          "mae": 3.167,
+          "local_ssim_8x8": 0.9549,
+          "frame": 10
+        },
+        {
+          "psnr_db": 33.91,
+          "ssim": 0.9942,
+          "mae": 2.669,
+          "local_ssim_8x8": 0.9686,
+          "frame": 11
+        },
+        {
+          "psnr_db": 33.9,
+          "ssim": 0.9942,
+          "mae": 2.683,
+          "local_ssim_8x8": 0.9691,
+          "frame": 12
+        }
+      ]
+    },
+    "test3b_moving_cam": {
+      "tag": "moving_cam_orbit",
+      "auto_selected_mode": "video_hybrid_metal",
+      "compaction": {
+        "ok": true,
+        "before": 440,
+        "after": 21,
+        "gpu_instanced": 420,
+        "gpu_carriers": 7,
+        "merged": 434,
+        "ms": 29.4
+      },
+      "m0_gpu_sec": 41.8692,
+      "agentrender_video_auto_sec": 7.515,
+      "speedup_vs_m0_gpu": 5.57,
+      "mp4_path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/blind_eval_zero_context/outputs_test3_video/moving_cam_orbit/agentrender/ar_moving_cam_orbit.mp4",
+      "mp4_exists": true,
+      "mp4_bytes": 391498,
+      "mean_roi_area_frac": 0.4167,
+      "mean_psnr_db": 30.91,
+      "min_psnr_db": 29.5,
+      "max_psnr_db": 33.52,
+      "mean_ssim": 0.9881,
+      "mean_local_ssim_8x8": 0.9484,
+      "per_frame_metrics": [
+        {
+          "psnr_db": 33.38,
+          "ssim": 0.9939,
+          "mae": 2.658,
+          "local_ssim_8x8": 0.9646,
+          "frame": 1
+        },
+        {
+          "psnr_db": 29.97,
+          "ssim": 0.9864,
+          "mae": 3.596,
+          "local_ssim_8x8": 0.9371,
+          "frame": 2
+        },
+        {
+          "psnr_db": 29.74,
+          "ssim": 0.9856,
+          "mae": 3.614,
+          "local_ssim_8x8": 0.9342,
+          "frame": 3
+        },
+        {
+          "psnr_db": 29.91,
+          "ssim": 0.9859,
+          "mae": 3.454,
+          "local_ssim_8x8": 0.9383,
+          "frame": 4
+        },
+        {
+          "psnr_db": 32.04,
+          "ssim": 0.9913,
+          "mae": 2.645,
+          "local_ssim_8x8": 0.9665,
+          "frame": 5
+        },
+        {
+          "psnr_db": 29.71,
+          "ssim": 0.9846,
+          "mae": 3.417,
+          "local_ssim_8x8": 0.9404,
+          "frame": 6
+        },
+        {
+          "psnr_db": 29.5,
+          "ssim": 0.9836,
+          "mae": 3.544,
+          "local_ssim_8x8": 0.9385,
+          "frame": 7
+        },
+        {
+          "psnr_db": 29.85,
+          "ssim": 0.9851,
+          "mae": 3.368,
+          "local_ssim_8x8": 0.9421,
+          "frame": 8
+        },
+        {
+          "psnr_db": 32.49,
+          "ssim": 0.9923,
+          "mae": 2.598,
+          "local_ssim_8x8": 0.9665,
+          "frame": 9
+        },
+        {
+          "psnr_db": 30.35,
+          "ssim": 0.9873,
+          "mae": 3.306,
+          "local_ssim_8x8": 0.9438,
+          "frame": 10
+        },
+        {
+          "psnr_db": 30.44,
+          "ssim": 0.9875,
+          "mae": 3.336,
+          "local_ssim_8x8": 0.9429,
+          "frame": 11
+        },
+        {
+          "psnr_db": 33.52,
+          "ssim": 0.994,
+          "mae": 2.549,
+          "local_ssim_8x8": 0.9658,
+          "frame": 12
+        }
+      ]
+    }
+  },
+  "test4_raw_ingestion": {
+    "raw_glb_connect_or_spawn": {
+      "spawn_and_auto_ingest_sec": 0.711,
+      "auto_camera": "AR_AutoCamera",
+      "auto_lights": [
+        "AR_KeyLight",
+        "AR_FillLight",
+        "AR_RimLight"
+      ],
+      "compacted_total_objects": 19,
+      "metal_native": true,
+      "render_540p_16spp_sec": 0.8298,
+      "render_1080p_32spp_sec": 1.0704,
+      "image_540p_stats": {
+        "path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/blind_eval_zero_context/outputs_test4_raw/raw_glb_540p.png",
+        "res": "960x540",
+        "bytes": 621683,
+        "mean_rgb": 96.75,
+        "std_rgb": 44.19,
+        "non_black_frac": 1.0
+      },
+      "image_1080p_stats": {
+        "path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/blind_eval_zero_context/outputs_test4_raw/raw_glb_1080p.png",
+        "res": "1920x1080",
+        "bytes": 2272246,
+        "mean_rgb": 96.5,
+        "std_rgb": 44.09,
+        "non_black_frac": 1.0
+      }
+    },
+    "raw_obj_hot_load": {
+      "hot_load_and_compact_sec": 0.1444,
+      "load_response": {
+        "ok": true,
+        "format": ".obj",
+        "objects": 5,
+        "camera": "AR_AutoCamera",
+        "compaction": {
+          "before": 438,
+          "after": 5,
+          "gpu_instanced": 0,
+          "gpu_carriers": 0,
+          "merged": 434
+        },
+        "ms": 143.94
+      },
+      "auto_camera": "AR_AutoCamera",
+      "auto_lights": [
+        "AR_KeyLight",
+        "AR_FillLight",
+        "AR_RimLight"
+      ],
+      "render_540p_16spp_sec": 0.661,
+      "image_540p_stats": {
+        "path": "/Users/zheng/Documents/Gemini/Daily/AIGpuRenderer/blind_eval_zero_context/outputs_test4_raw/raw_obj_540p.png",
+        "res": "960x540",
+        "bytes": 633874,
+        "mean_rgb": 96.48,
+        "std_rgb": 43.81,
+        "non_black_frac": 1.0
+      }
+    }
+  }
+}

@@ -1,0 +1,301 @@
+"""
+AgentRender v4.0 Python Client SDK
+==================================
+Thread-safe high-level agent-facing SDK with `strict` (physically unbiased) vs
+`fast` (bounded-approximation) quality modes, Metal Hardware RT preview routing,
+and synchronized client/server cache state tracking.
+"""
+import json
+import os
+import socket
+import subprocess
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from .router import AgenticTierRouter, RenderIntent, SceneSessionState
+
+
+class AgentRenderClient:
+    def __init__(self, host: str = "127.0.0.1", port: int = 9912, timeout: float = 180.0):
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self.router = AgenticTierRouter()
+        self.state = SceneSessionState()
+        self._lock = threading.RLock()
+
+    @classmethod
+    def connect_or_spawn(
+        cls,
+        scene_path: Optional[str] = None,
+        port: int = 9912,
+        out_dir: str = "./agentrender_outputs",
+        blender_bin: str = "/Applications/Blender.app/Contents/MacOS/Blender",
+        startup_timeout: float = 35.0,
+        auto_compact: bool = True,
+    ) -> Tuple["AgentRenderClient", Optional[subprocess.Popen]]:
+        """Connect to an active daemon or spawn a headless Apple Metal GPU daemon for any 3D file."""
+        cli = cls(port=port)
+        try:
+            if cli.ping().get("ok"):
+                if scene_path:
+                    cli.load_scene(scene_path, auto_compact=auto_compact)
+                return cli, None
+        except Exception:
+            pass
+
+        daemon_script = os.path.join(os.path.dirname(__file__), "backends", "blender_daemon.py")
+        cmd = [blender_bin, "-b"]
+        if scene_path and scene_path.lower().endswith(".blend"):
+            cmd.append(scene_path)
+        cmd.extend(["-P", daemon_script, "--", "--port", str(port), "--out", os.path.abspath(out_dir)])
+        if scene_path and not scene_path.lower().endswith(".blend"):
+            cmd.extend(["--load", os.path.abspath(scene_path)])
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        t0 = time.time()
+        while time.time() - t0 < startup_timeout:
+            try:
+                if cli.ping().get("ok"):
+                    if scene_path and scene_path.lower().endswith(".blend") and auto_compact:
+                        cli.compact_static_graph()
+                    return cli, proc
+            except Exception:
+                time.sleep(0.25)
+        proc.kill()
+        raise RuntimeError("Timed out spawning AgentRender GPU daemon.")
+
+    def _call(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock:
+            with socket.create_connection((self.host, self.port), timeout=self.timeout) as sock:
+                sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+                buf = b""
+                while b"\n" not in buf:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                return json.loads(buf.decode("utf-8").strip())
+
+    def load_scene(self, path: str, auto_compact: bool = True, auto_frame_camera: bool = True) -> Dict[str, Any]:
+        with self._lock:
+            self.state = SceneSessionState()
+            return self._call({
+                "op": "load_scene",
+                "path": os.path.abspath(path),
+                "auto_compact": auto_compact,
+                "auto_frame_camera": auto_frame_camera,
+            })
+
+    def restore_static_graph(self) -> Dict[str, Any]:
+        return self._call({"op": "restore_static_graph"})
+
+    def inspect_scene(self, max_objects: int = 40) -> Dict[str, Any]:
+        return self._call({"op": "inspect_scene", "max_objects": max_objects})
+
+    def ping(self) -> Dict[str, Any]:
+        return self._call({"op": "ping"})
+
+    def lock_static_bvh(self, prefixes: Optional[List[str]] = None) -> Dict[str, Any]:
+        req: Dict[str, Any] = {"op": "lock_static_bvh"}
+        if prefixes:
+            req["prefixes"] = prefixes
+        return self._call(req)
+
+    def compact_static_graph(self, protected: Optional[List[str]] = None, allow_mesh_merge: bool = False, max_polys: int = 2500) -> Dict[str, Any]:
+        req: Dict[str, Any] = {
+            "op": "compact_static_graph",
+            "allow_mesh_merge": allow_mesh_merge,
+            "max_polys": max_polys,
+        }
+        if protected:
+            req["protected"] = protected
+        return self._call(req)
+
+    def move(self, obj: str, dx: float = 0.0, dy: float = 0.0, dz: float = 0.0) -> Dict[str, Any]:
+        with self._lock:
+            self.state.dirty_objects.add(obj)
+            return self._call({"op": "move", "obj": obj, "dx": dx, "dy": dy, "dz": dz})
+
+    def transform(
+        self,
+        obj: str,
+        dx: float = 0.0,
+        dy: float = 0.0,
+        dz: float = 0.0,
+        location: Optional[List[float]] = None,
+        rotation_deg: Optional[List[float]] = None,
+        scale: Optional[List[float]] = None,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            self.state.dirty_objects.add(obj)
+            return self._call({
+                "op": "transform",
+                "obj": obj,
+                "dx": dx,
+                "dy": dy,
+                "dz": dz,
+                "location": location,
+                "rotation_deg": rotation_deg,
+                "scale": scale,
+            })
+
+    def set_material(self, obj: str, **kwargs: Any) -> Dict[str, Any]:
+        with self._lock:
+            resp = self._call({"op": "set_material", "obj": obj, **kwargs})
+            if resp.get("ok"):
+                for ao in resp.get("affected_objects", [obj]):
+                    self.state.dirty_objects.add(ao)
+            return resp
+
+    def set_camera(self, **kwargs: Any) -> Dict[str, Any]:
+        with self._lock:
+            self.state.camera_dirty = True
+            return self._call({"op": "set_camera", **kwargs})
+
+    def set_film_transparent(self, transparent: bool = True) -> Dict[str, Any]:
+        with self._lock:
+            self.state.global_light_dirty = True
+            return self._call({"op": "set_film_transparent", "transparent": transparent})
+
+    def set_light(
+        self,
+        obj: str,
+        energy: Optional[float] = None,
+        color: Optional[List[float]] = None,
+        location: Optional[List[float]] = None,
+        is_global: bool = True,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            # Any light edit changes global illumination & cast shadows across the scene
+            self.state.global_light_dirty = True
+            req: Dict[str, Any] = {"op": "light", "obj": obj}
+            if energy is not None:
+                req["energy"] = energy
+            if color is not None:
+                req["color"] = color
+            if location is not None:
+                req["location"] = location
+            return self._call(req)
+
+    def verify_spatial(self, obj: str, support: Optional[str] = None) -> Dict[str, Any]:
+        req: Dict[str, Any] = {"op": "semantic_verify", "obj": obj}
+        if support:
+            req["support"] = support
+        return self._call(req)
+
+    def render_auto(
+        self,
+        intent: RenderIntent,
+        frame: int = 1,
+        w: int = 960,
+        h: int = 540,
+        samples: int = 16,
+        out: Optional[str] = None,
+        pad: float = 0.04,
+        obj: Optional[str] = None,
+        support: Optional[str] = None,
+        quality_mode: Optional[str] = None,
+        preview_backend: str = "metal_rt",
+    ) -> Dict[str, Any]:
+        """
+        Automatically route to the fastest valid tier for the agent's intent:
+          - `quality_mode="strict"` (default): 100% native resolution, exact samples, unaltered bounces.
+          - `quality_mode="fast"`: bounded perceptual approximation (variance-solved spp + Metal Nyquist Lanczos3).
+        """
+        with self._lock:
+            if quality_mode is None:
+                if intent == RenderIntent.LOCAL_EDIT and self.state.cached_quality_mode in ("strict", "fast"):
+                    eff_qmode = self.state.cached_quality_mode
+                else:
+                    eff_qmode = "strict"
+            else:
+                eff_qmode = str(quality_mode).strip().lower()
+
+            prefer_rt = (str(preview_backend).strip().lower() == "metal_rt")
+            decision = self.router.route(
+                intent,
+                self.state,
+                target_res=(int(w), int(h)),
+                target_frame=int(frame),
+                quality_mode=eff_qmode,
+                target_samples=int(samples),
+                prefer_metal_rt=prefer_rt,
+            )
+
+            if decision.tier == "semantic":
+                if not obj:
+                    raise ValueError("SPATIAL_VERIFY intent requires `obj`.")
+                resp = self.verify_spatial(obj, support=support)
+                resp["routed_tier"] = decision.tier
+                resp["routing_reason"] = decision.reason
+                return resp
+
+            req: Dict[str, Any] = {
+                "op": "render",
+                "mode": decision.tier,
+                "quality_mode": eff_qmode,
+                "frame": int(frame),
+                "w": int(w),
+                "h": int(h),
+                "samples": int(samples),
+                "pad": float(pad),
+            }
+            if out:
+                req["out"] = out
+            if decision.tier == "cycles_roi":
+                req["objs"] = sorted(self.state.dirty_objects)
+
+            resp = self._call(req)
+            actual_tier = resp.get("mode", decision.tier)
+            resp["routed_tier"] = actual_tier
+            resp["routing_reason"] = (
+                f"{decision.reason} [Server promoted to full: {resp.get('promotion_reason')}]"
+                if resp.get("roi_promoted_to_full")
+                else decision.reason
+            )
+
+            if resp.get("ok") and decision.update_cache:
+                self.state.has_cached_frame = True
+                self.state.cached_res = (int(w), int(h))
+                self.state.cached_frame = int(frame)
+                self.state.cached_quality_mode = eff_qmode
+                self.state.cached_samples = int(samples)
+                self.state.camera_dirty = False
+                self.state.global_light_dirty = False
+                self.state.dirty_objects.clear()
+                if "area_fraction" in resp:
+                    self.state.last_roi_area_frac = float(resp["area_fraction"])
+            return resp
+
+    def render_explicit(self, mode: str, **kwargs: Any) -> Dict[str, Any]:
+        with self._lock:
+            qmode = str(kwargs.get("quality_mode", "strict")).strip().lower()
+            kwargs["quality_mode"] = qmode
+            req = {"op": "render", "mode": mode, **kwargs}
+            resp = self._call(req)
+            if resp.get("ok") and resp.get("mode") in ("cycles_opt", "cycles_strict", "cycles_roi"):
+                w = int(kwargs.get("w", 960))
+                h = int(kwargs.get("h", 540))
+                frame = int(kwargs.get("frame", 1))
+                self.state.has_cached_frame = True
+                self.state.cached_res = (w, h)
+                self.state.cached_frame = frame
+                self.state.cached_quality_mode = "strict" if resp.get("mode") == "cycles_strict" else qmode
+                self.state.cached_samples = int(kwargs.get("samples", 16))
+                self.state.camera_dirty = False
+                self.state.global_light_dirty = False
+                self.state.dirty_objects.clear()
+            return resp
+
+    def render_video(self, mode: str, **kwargs: Any) -> Dict[str, Any]:
+        with self._lock:
+            old_timeout = self.timeout
+            self.timeout = max(self.timeout, 600.0)
+            try:
+                return self._call({"op": "render_video", "mode": mode, **kwargs})
+            finally:
+                self.timeout = old_timeout
+
+    def shutdown(self) -> Dict[str, Any]:
+        return self._call({"op": "shutdown"})
