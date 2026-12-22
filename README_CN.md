@@ -202,12 +202,23 @@ agentrender http --port 8080 --daemon-port 9912
 agentrender schema --format openai    # 支持: openai | anthropic | gemini | mcp
 ```
 
+### 路线图与 TODO（全平台与 NVIDIA RTX 满血适配）
+
+> **当前已验证平台**：完整原生硬件加速层（Metal 3.1 硬件光追预览 + GPU ROI 合成 + 8 核并行 PNG + UE5 ARM64 NEON C++ 插件）已在 **macOS Apple Silicon (M5)** + **Blender 4.5 LTS** + **Unreal Engine 5.9** 上完成真机验证。所有核心算法层（Strict ROI、阴影锥分离多 Tile、全帧自适应采样、线性重打光、HDR+景深后期、4K FocusCrop、BatchVariants、零像素 3D 语义校验）均跨平台通用，且 Blender 端已内置 `OPTIX / CUDA / HIP / ONEAPI` 自动选卡。
+
+- [ ] **Linux / Windows 基础跨平台兼容**：将共享内存统一迁至 Python 标准库 `multiprocessing.shared_memory`，补齐 Windows/Linux 下 Blender 与 UE5 路径自动探测，并完成 Linux 无头服务器 Vulkan/EGL（`-RenderOffScreen`）真机验证。
+- [ ] **NVIDIA RTX 原生加速层（`CUDA` / `OptiX` + `x86_64 AVX2`）**：
+  - [ ] 补齐 C++/CUDA + AVX2 高速 ROI 合成与 SIMD PNG 编码器（将 Win/Linux 1080p 存图+合成压至 `3–5 ms`，对齐 macOS Metal 动态库）。
+  - [ ] 在 NVIDIA RTX 显卡上自动切换 **OptiX GPU 降噪**（替代 CPU OIDN），并补齐 **OptiX / EEVEE-Next** `<5 ms` 构图预览后端。
+  - [ ] 为 `ue5_plugin/AgentRenderUE5` 增加 `x86_64 AVX2` 向量化回读分支及 Windows `.dll` / Linux `.so` 一键构建脚本（兼容 UE 5.3–5.9+）。
+  - [ ] 补齐 RTX 4090 / 5090 / A100 上的 UE 5 DX12/Vulkan + NVIDIA DLSS / Ray Reconstruction 实测基准。
+- [ ] **渐进式早停 VLM 流式渲染 & 多卡集群调度路由**。
+
 ### 欢迎使用、共建与联系
 
 非常欢迎各位研究者、3D 创作者、具身智能团队与开源社区将 **AgentRender** 接入你们的 AI Agent、合成数据管线与基准评测中！
 - **提交 Issue / PR / 合作交流**：https://github.com/LoreGlow/AgentRender/issues
 - **在线交互展示官网**：https://loreglow.github.io/AgentRender/
-- **后续路线图**：NVIDIA CUDA / OptiX（Linux 无头集群）原生后端、渐进式早停 VLM 流式渲染、多卡集群调度。欢迎 Star 与共建！
 
 ### 学术引用
 

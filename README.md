@@ -202,12 +202,23 @@ agentrender http --port 8080 --daemon-port 9912
 agentrender schema --format openai    # or: anthropic | gemini | mcp
 ```
 
+### Roadmap & TODO (Cross-Platform & NVIDIA RTX)
+
+> **Current Verified Hardware**: Full native acceleration (Metal 3.1 RT + GPU ROI Compositor + 8-core PNG + UE5 ARM64 NEON C++ Plugin) is verified on **macOS Apple Silicon (M5)** with **Blender 4.5 LTS** and **Unreal Engine 5.9**. All core algorithmic tiers (Strict ROI, Disjoint Shadow-Cone Tiles, Adaptive Full-Frame, Linear Relighting, HDR+DoF, FocusCrop, BatchVariants, 3D Semantic Gate) are cross-platform and auto-select `OPTIX / CUDA / HIP / ONEAPI` in Blender.
+
+- [ ] **Cross-Platform Transport & Discovery (Linux & Windows)**: Migrate POSIX SHM to Python `multiprocessing.shared_memory`, add auto-detection for Windows/Linux Blender & UE5 install paths, and validate Linux headless Vulkan/EGL (`-RenderOffScreen`) mode.
+- [ ] **NVIDIA RTX Native Accelerator (`CUDA` / `OptiX` + `x86_64 AVX2`)**:
+  - [ ] C++/CUDA + AVX2 fast ROI compositor & SIMD PNG encoder (`3–5 ms @ 1080p`, matching our macOS Metal dylib).
+  - [ ] Auto-select **NVIDIA OptiX GPU Denoiser** on RTX GPUs (replacing CPU OIDN) and add an **OptiX / EEVEE-Next** `<5 ms` framing preview backend.
+  - [ ] Add `x86_64 AVX2` swizzle path + cross-platform `.dll`/`.so` build scripts for `ue5_plugin/AgentRenderUE5` (UE 5.3–5.9+).
+  - [ ] UE 5 DX12/Vulkan + NVIDIA DLSS / Ray Reconstruction benchmark suite on RTX 4090 / 5090 / A100.
+- [ ] **Progressive Early-Exit VLM Streaming & Multi-GPU Render Farm Routing**.
+
 ### Welcome to Use, Contribute & Connect
 
 We welcome researchers, 3D artists, embodied-AI teams, and open-source developers to use **AgentRender** in your agents, synthetic data pipelines, and benchmarks!
 - **GitHub Issues & PRs**: https://github.com/LoreGlow/AgentRender/issues
 - **Interactive Showcase**: https://loreglow.github.io/AgentRender/
-- **Roadmap**: NVIDIA CUDA / OptiX Linux headless backend, progressive early-exit VLM streaming, and multi-GPU render farm routing. Contributions are warmly welcome!
 
 ### Citation
 
