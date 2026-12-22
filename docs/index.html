@@ -501,8 +501,9 @@
     </p>
 
     <div class="tabs" id="showcaseTabs">
-      <button class="tab-btn active" data-tab="blender-s5">Blender 1080p 64spp (21.68×)</button>
-      <button class="tab-btn" data-tab="ue-s3">UE 5.9 Outdoor Shadow-Cone (3.99×)</button>
+      <button class="tab-btn active" data-tab="blender-classroom">Blender Classroom (28.93×)</button>
+      <button class="tab-btn" data-tab="blender-barcelona">Barcelona Pavilion (11.35×)</button>
+      <button class="tab-btn" data-tab="blender-bmw27">BMW27 Studio (18.95×)</button>
       <button class="tab-btn" data-tab="ue-s5-video">UE 5.9 48f Studio Video (5.21×)</button>
       <button class="tab-btn" data-tab="ue-atlas">UE 5.9 16-View VLM Atlas (4.17×)</button>
     </div>
@@ -511,17 +512,17 @@
       <!-- Interactive Wipe Panel -->
       <div id="panelWipe">
         <div class="wipe-container" id="wipeBox">
-          <img id="wipeBefore" src="media/wipe_blender_s5_before.jpg" alt="Baseline render" />
+          <img id="wipeBefore" src="media/wipe_classroom_before.jpg" alt="Baseline render" />
           <div class="wipe-after-wrap" id="wipeAfterWrap">
-            <img id="wipeAfter" src="media/wipe_blender_s5_after.jpg" alt="AgentRender output" />
+            <img id="wipeAfter" src="media/wipe_classroom_after.jpg" alt="AgentRender output" />
           </div>
-          <div class="wipe-badge left" id="wipeLabelL">M0_PersistGPU: 17.52 s</div>
-          <div class="wipe-badge right" id="wipeLabelR">AgentRender Strict ROI: 0.81 s (21.68×)</div>
+          <div class="wipe-badge left" id="wipeLabelL">M0_PersistGPU: 15.74 s</div>
+          <div class="wipe-badge right" id="wipeLabelR">AgentRender Strict ROI: 0.54 s (28.93× SHM)</div>
           <div class="wipe-handle" id="wipeHandle"><div class="wipe-knob">↔</div></div>
         </div>
         <div class="showcase-meta" id="wipeMeta">
-          <span><strong>Scene:</strong> S5_Mega_CathedralForest (1,071 objects, 1080p @ 64 spp)</span>
-          <span><strong>Quality:</strong> 61.30 dB PSNR · 16px Seam 56.14 dB · 11×11 SSIM 0.9998</span>
+          <span><strong>Scene:</strong> Blender Official CC0 Classroom (304 objects, 1080p @ 64 spp)</span>
+          <span><strong>Quality:</strong> 60.94 dB PSNR · 16px Seam 63.97 dB · 11×11 SSIM 0.9999</span>
         </div>
       </div>
 
@@ -812,21 +813,29 @@ finally:
 
   // 3. Showcase Tabs
   const wipePresets = {
-    "blender-s5": {
-      before: "media/wipe_blender_s5_before.jpg",
-      after: "media/wipe_blender_s5_after.jpg",
-      left: "M0_PersistGPU: 17.52 s",
-      right: "AgentRender Strict ROI: 0.81 s (21.68×)",
-      metaL: "<strong>Scene:</strong> S5_Mega_CathedralForest (1,071 objects, 1080p @ 64 spp)",
-      metaR: "<strong>Quality:</strong> 61.30 dB PSNR · 16px Seam 56.14 dB · 11×11 SSIM 0.9998",
+    "blender-classroom": {
+      before: "media/wipe_classroom_before.jpg",
+      after: "media/wipe_classroom_after.jpg",
+      left: "M0_PersistGPU: 15.74 s",
+      right: "AgentRender Strict ROI: 0.54 s (28.93× SHM)",
+      metaL: "<strong>Scene:</strong> Blender Official CC0 Classroom (304 objects, 1080p @ 64 spp)",
+      metaR: "<strong>Quality:</strong> 60.94 dB PSNR · 16px Seam 63.97 dB · 11×11 SSIM 0.9999",
     },
-    "ue-s3": {
-      before: "media/wipe_ue_s3_before.jpg",
-      after: "media/wipe_ue_s3_after.jpg",
-      left: "UE 5.9 M0_PersistGPU: 276.4 ms",
-      right: "AgentRender-UE5 Shadow-Cone ROI: 69.3 ms (3.99×)",
-      metaL: "<strong>Scene:</strong> UE_S3_OutdoorSunset (199 actors, 89,380 visible changed pixels)",
-      metaR: "<strong>Quality:</strong> Stale Reuse 20.0 dB → <strong>43.02 dB PSNR · SSIM 0.9972</strong>",
+    "blender-barcelona": {
+      before: "media/wipe_barcelona_before.jpg",
+      after: "media/wipe_barcelona_after.jpg",
+      left: "M0_PersistGPU: 19.05 s",
+      right: "AgentRender Strict ROI: 1.68 s (11.35×)",
+      metaL: "<strong>Scene:</strong> Blender Official CC0 Barcelona Pavilion (1080p @ 64 spp)",
+      metaR: "<strong>Quality:</strong> 45.13 dB PSNR · 16px Seam 42.28 dB · 11×11 SSIM 0.9980",
+    },
+    "blender-bmw27": {
+      before: "media/wipe_bmw27_before.jpg",
+      after: "media/wipe_bmw27_after.jpg",
+      left: "M0_PersistGPU: 5.97 s",
+      right: "AgentRender Strict ROI: 0.31 s (18.95×)",
+      metaL: "<strong>Scene:</strong> Blender Official CC0 BMW27 Studio (1080p @ 64 spp)",
+      metaR: "<strong>Quality:</strong> 39.91 dB PSNR · 16px Seam 49.32 dB · 11×11 SSIM 0.9971",
     },
   };
 

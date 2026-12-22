@@ -2242,6 +2242,7 @@ def handle_request(req: dict) -> dict:
             set_rna_if_changed(scene.render, "use_crop_to_border", False)
             set_rna_if_changed(scene.render, "resolution_x", w)
             set_rna_if_changed(scene.render, "resolution_y", h)
+            set_rna_if_changed(scene.render, "resolution_percentage", 100)
             set_rna_if_changed(scene.render.image_settings, "file_format", 'PNG')
             set_rna_if_changed(scene.render.image_settings, "color_mode", 'RGBA' if scene.render.film_transparent else 'RGB')
             set_rna_if_changed(scene.render.image_settings, "compression", 15)
@@ -2334,6 +2335,7 @@ def handle_request(req: dict) -> dict:
             set_rna_if_changed(scene.render, "use_motion_blur", False)
             set_rna_if_changed(scene.render, "resolution_x", w)
             set_rna_if_changed(scene.render, "resolution_y", h)
+            set_rna_if_changed(scene.render, "resolution_percentage", 100)
 
             # Snapshot cache for atomic rollback if disk verification fails
             backup_u8 = STATE["still_cache"]["rgba8"].copy() if STATE["still_cache"]["rgba8"] is not None else None
@@ -2851,10 +2853,33 @@ def handle_request(req: dict) -> dict:
         out_path = _safe_resolve_output_path(req.get("out", "relight_basis.png"))
         vl = scene.view_layers[0]
         lights = [o for o in scene.objects if o.type == 'LIGHT' and not o.hide_render]
+        # Also detect Emissive Mesh lights (very common in real production scenes like Classroom!)
+        emissive_meshes = []
+        for o in scene.objects:
+            if o.type == 'MESH' and not o.hide_render and o.data and o.data.materials:
+                is_emit = False
+                for mat in o.data.materials:
+                    if mat and mat.use_nodes and mat.node_tree:
+                        for nd in mat.node_tree.nodes:
+                            if nd.type == 'EMISSION':
+                                is_emit = True
+                                break
+                            if nd.type == 'BSDF_PRINCIPLED':
+                                es = nd.inputs.get("Emission Strength")
+                                if es is not None and (es.is_linked or float(es.default_value) > 0.01):
+                                    is_emit = True
+                                    break
+                    if is_emit:
+                        break
+                if is_emit:
+                    emissive_meshes.append(o)
+
+        all_emitters = lights + emissive_meshes[:6]  # cap emissive groups at 6 for clean basis
 
         # Save original lightgroup & compositor state
         orig_use_nodes = bool(scene.use_nodes)
-        orig_lg_map = {o.name: getattr(o, "lightgroup", "") for o in lights}
+        orig_use_comp = bool(scene.render.use_compositing)
+        orig_lg_map = {o.name: getattr(o, "lightgroup", "") for o in all_emitters}
         orig_world_lg = getattr(scene.world, "lightgroup", "") if scene.world else ""
         orig_pass_z = bool(vl.use_pass_z)
 
@@ -2863,8 +2888,9 @@ def handle_request(req: dict) -> dict:
         os.makedirs(tmp_dir, exist_ok=True)
         temp_nodes = []
         try:
+            configure_cycles_engine(scene, quality_mode="strict", requested_samples=samples)
             existing_lgs = {lg.name for lg in vl.lightgroups}
-            for idx, lo in enumerate(lights):
+            for idx, lo in enumerate(all_emitters):
                 lg_name = f"AR_LG_{idx}"
                 if lg_name not in existing_lgs:
                     vl.lightgroups.add(name=lg_name)
@@ -2880,12 +2906,15 @@ def handle_request(req: dict) -> dict:
                 lg_to_light[wlg] = "World"
 
             vl.use_pass_z = True
+            bpy.context.view_layer.update()
+            scene.render.use_compositing = True
             scene.use_nodes = True
             nt = scene.node_tree
-            rl = next((n for n in nt.nodes if n.type == 'R_LAYERS'), None)
-            if rl is None:
-                rl = nt.nodes.new('CompositorNodeRLayers')
-                temp_nodes.append(rl)
+            # Always create a fresh Render Layers node AFTER adding lightgroups so legacy .blend files expose Combined_AR_LG_* sockets!
+            rl = nt.nodes.new('CompositorNodeRLayers')
+            temp_nodes.append(rl)
+            rl.scene = scene
+            rl.layer = vl.name
 
             fout = nt.nodes.new('CompositorNodeOutputFile')
             temp_nodes.append(fout)
@@ -2911,6 +2940,7 @@ def handle_request(req: dict) -> dict:
             set_rna_if_changed(scene.render, "use_crop_to_border", False)
             set_rna_if_changed(scene.render, "resolution_x", w)
             set_rna_if_changed(scene.render, "resolution_y", h)
+            set_rna_if_changed(scene.render, "resolution_percentage", 100)
             set_rna_if_changed(scene.render.image_settings, "file_format", 'PNG')
             scene.render.filepath = out_path
             bpy.ops.render.render(write_still=True)
@@ -2947,6 +2977,7 @@ def handle_request(req: dict) -> dict:
                 except Exception:
                     pass
             scene.use_nodes = orig_use_nodes
+            scene.render.use_compositing = orig_use_comp
             vl.use_pass_z = orig_pass_z
             for oname, olg in orig_lg_map.items():
                 o = bpy.data.objects.get(oname)
@@ -3165,6 +3196,7 @@ def handle_request(req: dict) -> dict:
         vl = scene.view_layers[0]
 
         orig_use_nodes = bool(scene.use_nodes)
+        orig_use_comp = bool(scene.render.use_compositing)
         orig_z, orig_n, orig_ob = bool(vl.use_pass_z), bool(vl.use_pass_normal), bool(vl.use_pass_object_index)
         mesh_objs = [o for o in scene.objects if o.type == 'MESH' and not o.hide_render]
         orig_pidx = {o.name: int(o.pass_index) for o in mesh_objs}
@@ -3173,6 +3205,7 @@ def handle_request(req: dict) -> dict:
         os.makedirs(tmp_dir, exist_ok=True)
         temp_nodes = []
         try:
+            configure_cycles_engine(scene, quality_mode="strict", requested_samples=samples)
             for idx, o in enumerate(mesh_objs, start=1):
                 o.pass_index = idx
                 id_map[idx] = {"name": o.name, "bbox_3d": get_world_bbox(o)}
@@ -3180,12 +3213,14 @@ def handle_request(req: dict) -> dict:
             vl.use_pass_z = True
             vl.use_pass_normal = True
             vl.use_pass_object_index = True
+            bpy.context.view_layer.update()
+            scene.render.use_compositing = True
             scene.use_nodes = True
             nt = scene.node_tree
-            rl = next((n for n in nt.nodes if n.type == 'R_LAYERS'), None)
-            if rl is None:
-                rl = nt.nodes.new('CompositorNodeRLayers')
-                temp_nodes.append(rl)
+            rl = nt.nodes.new('CompositorNodeRLayers')
+            temp_nodes.append(rl)
+            rl.scene = scene
+            rl.layer = vl.name
 
             fout = nt.nodes.new('CompositorNodeOutputFile')
             temp_nodes.append(fout)
@@ -3205,6 +3240,7 @@ def handle_request(req: dict) -> dict:
             set_rna_if_changed(scene.render, "use_crop_to_border", False)
             set_rna_if_changed(scene.render, "resolution_x", w)
             set_rna_if_changed(scene.render, "resolution_y", h)
+            set_rna_if_changed(scene.render, "resolution_percentage", 100)
             set_rna_if_changed(scene.render.image_settings, "file_format", 'PNG')
             scene.render.filepath = out_path
             bpy.ops.render.render(write_still=True)
@@ -3240,6 +3276,7 @@ def handle_request(req: dict) -> dict:
                 except Exception:
                     pass
             scene.use_nodes = orig_use_nodes
+            scene.render.use_compositing = orig_use_comp
             vl.use_pass_z, vl.use_pass_normal, vl.use_pass_object_index = orig_z, orig_n, orig_ob
             for oname, pid in orig_pidx.items():
                 o = bpy.data.objects.get(oname)
@@ -3393,6 +3430,7 @@ def handle_request(req: dict) -> dict:
         vl = scene.view_layers[0]
         orig_use_nodes = bool(scene.use_nodes)
         orig_store_dn = bool(getattr(vl.cycles, "denoising_store_passes", False))
+        orig_use_dn = bool(getattr(scene.cycles, "use_denoising", True))
         tmp_dir = os.path.join(SHM_DIR, f"adapt_{int(time.time()*1000)}")
         os.makedirs(tmp_dir, exist_ok=True)
         temp_nodes = []
@@ -3404,12 +3442,15 @@ def handle_request(req: dict) -> dict:
             # --- PASS 1: Pilot Full-Frame Render + Exact Monte Carlo Noise Residual ---
             t10 = time.perf_counter()
             vl.cycles.denoising_store_passes = True
+            scene.cycles.use_denoising = True
+            bpy.context.view_layer.update()
             scene.use_nodes = True
             nt = scene.node_tree
             rl = next((n for n in nt.nodes if n.type == 'R_LAYERS'), None)
             if rl is None:
                 rl = nt.nodes.new('CompositorNodeRLayers')
                 temp_nodes.append(rl)
+            rl.layer = vl.name
             fout = nt.nodes.new('CompositorNodeOutputFile')
             temp_nodes.append(fout)
             fout.base_path = tmp_dir
@@ -3423,10 +3464,12 @@ def handle_request(req: dict) -> dict:
                     nt.links.new(rl.outputs[sock], fout.inputs[-1])
 
             configure_cycles_engine(scene, quality_mode="strict", requested_samples=pilot_spp)
+            set_rna_if_changed(scene.cycles, "use_denoising", True)
             set_rna_if_changed(scene.render, "use_border", False)
             set_rna_if_changed(scene.render, "use_crop_to_border", False)
             set_rna_if_changed(scene.render, "resolution_x", w)
             set_rna_if_changed(scene.render, "resolution_y", h)
+            set_rna_if_changed(scene.render, "resolution_percentage", 100)
             has_metal = bool(METAL_ACC and METAL_ACC.available)
             base_tmp = os.path.join(tmp_dir, "pilot_base.tga" if has_metal else "pilot_base.png")
             set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW' if has_metal else 'PNG')
@@ -3510,6 +3553,7 @@ def handle_request(req: dict) -> dict:
                     pass
             scene.use_nodes = orig_use_nodes
             vl.cycles.denoising_store_passes = orig_store_dn
+            set_rna_if_changed(scene.cycles, "use_denoising", orig_use_dn)
             set_rna_if_changed(scene.render, "use_border", False)
             set_rna_if_changed(scene.render, "use_crop_to_border", False)
             shutil.rmtree(tmp_dir, ignore_errors=True)

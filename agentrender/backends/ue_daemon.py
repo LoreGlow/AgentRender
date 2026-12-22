@@ -359,6 +359,10 @@ def _publish_to_shm(img: _RawRGBA8Buffer) -> tuple:
 def _set_show_flags_tier(comp, tier: int):
     if HAS_CPP_ZEROCOPY and hasattr(unreal.AgentRenderBPLibrary, "configure_ai_native_show_flags"):
         unreal.AgentRenderBPLibrary.configure_ai_native_show_flags(comp, int(tier))
+    # Preserve EyeAdaptation for physical 100k-lux sun scenes where AEM_MANUAL shutter/fstop is active!
+    if float(STATE.get("exposure_shutter", 0.0)) > 0.0:
+        comp.always_persist_rendering_state = True
+        comp.show_flag_settings = [unreal.EngineShowFlagsSetting(show_flag_name="EyeAdaptation", enabled=True)]
 
 
 def _set_path_tracing(comp, enabled: bool, pt_samples: int = 16):
@@ -432,6 +436,46 @@ def _ensure_capture_rig():
         rot = cams[0].get_actor_rotation()
         STATE["cam_loc"] = (float(loc.x), float(loc.y), float(loc.z))
         STATE["cam_rot"] = (float(rot.pitch), float(rot.yaw), float(rot.roll))
+    else:
+        # Wall-safe automatic framing for levels without a camera (e.g. Archvis sublevels)
+        meshes = [
+            a for a in sub.get_all_level_actors()
+            if a.get_class().get_name() == "StaticMeshActor"
+        ]
+        pts = []
+        for m in meshes:
+            orig, ext = m.get_actor_bounds(False)
+            if max(float(ext.x), float(ext.y), float(ext.z)) < 15000.0:
+                pts.append((float(orig.x), float(orig.y), float(orig.z)))
+        if pts:
+            cx = sum(p[0] for p in pts) / len(pts)
+            cy = sum(p[1] for p in pts) / len(pts)
+            cz = sum(p[2] for p in pts) / len(pts)
+            world = _get_world()
+            best_cam = None
+            best_clear = -1.0
+            for k in range(8):
+                ang = (2.0 * math.pi * k) / 8.0
+                for dist in (360.0, 220.0):
+                    ex = cx + dist * math.cos(ang)
+                    ey = cy + dist * math.sin(ang)
+                    ez = cz + 110.0
+                    hit = unreal.SystemLibrary.line_trace_single(
+                        world, unreal.Vector(ex, ey, ez), unreal.Vector(cx, cy, cz),
+                        unreal.TraceTypeQuery.TRACE_TYPE_QUERY1, False, [],
+                        unreal.DrawDebugTrace.NONE, True,
+                    )
+                    if not hit:
+                        best_clear = dist
+                        dx, dy, dz = cx - ex, cy - ey, cz - ez
+                        yaw = math.degrees(math.atan2(dy, dx))
+                        pitch = math.degrees(math.atan2(dz, max(1e-6, math.hypot(dx, dy))))
+                        best_cam = ((ex, ey, ez), (pitch, yaw, 0.0))
+                        break
+                if best_clear >= 350.0:
+                    break
+            if best_cam is not None:
+                STATE["cam_loc"], STATE["cam_rot"] = best_cam
 
     cap = sub.spawn_actor_from_class(
         unreal.SceneCapture2D,
@@ -445,20 +489,8 @@ def _ensure_capture_rig():
     comp.capture_on_movement = False
     comp.fov_angle = float(STATE["fov_h_deg"])
 
-    # Lock deterministic EV100 exposure & tame bloom so all scenes have crisp cinematic contrast
-    comp.post_process_blend_weight = 1.0
-    pp = comp.post_process_settings
-    pp.override_auto_exposure_min_brightness = True
-    pp.override_auto_exposure_max_brightness = True
-    pp.auto_exposure_min_brightness = 1.0
-    pp.auto_exposure_max_brightness = 1.0
-    pp.override_auto_exposure_bias = True
-    pp.auto_exposure_bias = -2.2
-    pp.override_bloom_intensity = True
-    pp.bloom_intensity = 0.20
-    pp.override_vignette_intensity = True
-    pp.vignette_intensity = 0.0
-    comp.post_process_settings = pp
+    STATE["exposure_bias"] = -2.2
+    _apply_calibrated_post_process(comp)
 
     # Keep Slate responsive without saturating the Metal GPU with unused editor viewport frames
     try:
@@ -471,7 +503,99 @@ def _ensure_capture_rig():
 
     STATE["cap_actor"] = cap
     STATE["initialized"] = True
+    # Auto-calibrate manual EV100 bias for high-lux physical sun scenes (e.g. 100,000 lux Archvis!)
+    _auto_calibrate_exposure(comp)
     return cap
+
+
+def _apply_calibrated_post_process(comp):
+    """Applies identical calibrated manual exposure & zero-vignette PP to main and ROI captures.
+    For physical 100k-lux sun scenes (e.g. Archvis /Game/Main), UE5 SceneCaptureComponent2D requires
+    BOTH `always_persist_rendering_state = True` AND `EyeAdaptation` show flag enabled so that
+    `AEM_MANUAL` + physical Shutter/FStop/ISO is evaluated deterministically."""
+    comp.post_process_blend_weight = 1.0
+    pp = comp.post_process_settings
+    shutter = float(STATE.get("exposure_shutter", 0.0))
+    if shutter > 0.0:
+        comp.always_persist_rendering_state = True
+        comp.show_flag_settings = [unreal.EngineShowFlagsSetting(show_flag_name="EyeAdaptation", enabled=True)]
+        pp.override_auto_exposure_method = True
+        pp.auto_exposure_method = unreal.AutoExposureMethod.AEM_MANUAL
+        pp.override_camera_iso = True
+        pp.camera_iso = 100.0
+        pp.override_depth_of_field_fstop = True
+        pp.depth_of_field_fstop = float(STATE.get("exposure_fstop", 4.0))
+        pp.override_camera_shutter_speed = True
+        pp.camera_shutter_speed = shutter
+        pp.override_auto_exposure_bias = True
+        pp.auto_exposure_bias = 0.0
+    else:
+        pp.override_auto_exposure_min_brightness = True
+        pp.override_auto_exposure_max_brightness = True
+        pp.auto_exposure_min_brightness = 1.0
+        pp.auto_exposure_max_brightness = 1.0
+        pp.override_auto_exposure_bias = True
+        pp.auto_exposure_bias = float(STATE.get("exposure_bias", -2.2))
+    pp.override_bloom_intensity = True
+    pp.bloom_intensity = 0.20
+    pp.override_vignette_intensity = True
+    pp.vignette_intensity = 0.0
+    comp.post_process_settings = pp
+
+
+def _auto_calibrate_exposure(comp):
+    """Fast 160x90 probe (<40ms) that auto-calibrates physical Shutter/FStop for 100k-lux UE5 scenes."""
+    if not (HAS_CPP_ZEROCOPY and METAL_ACC and METAL_ACC.available):
+        return
+    pw, ph = 160, 90
+    rt = _get_or_create_rt(pw, ph, slot=99)
+    comp.texture_target = rt
+    comp.use_custom_projection_matrix = False
+
+    def _probe_p65(shutter: float, fstop: float = 4.0) -> float:
+        STATE["exposure_shutter"] = float(shutter)
+        STATE["exposure_fstop"] = float(fstop)
+        _apply_calibrated_post_process(comp)
+        buf = _cpp_capture_to_rgba8(comp, pw, ph)
+        mv = memoryview(buf.buf).cast("B")
+        lumas = []
+        for off in range(0, pw * ph * 4, 16):
+            lumas.append(0.2126 * mv[off] + 0.7152 * mv[off + 1] + 0.0722 * mv[off + 2])
+        lumas.sort()
+        return lumas[int(len(lumas) * 0.65)] if lumas else 128.0
+
+    try:
+        l0 = _probe_p65(0.0)
+        if 35.0 <= l0 <= 225.0:
+            return  # Standard low-lux level — keep deterministic -2.2 bias
+        # Physical high-lux sun: enable persistent view state + EyeAdaptation, warm up 1 tick,
+        # then binary-search log2(shutter) across [1/0.0625s .. 1/16384s] at f/4.0 ISO 100
+        _probe_p65(100.0, 4.0)
+        lo_log, hi_log = -4.0, 14.0
+        best_sh = 60.0
+        best_err = 999.0
+        for _ in range(9):
+            mid = 0.5 * (lo_log + hi_log)
+            sh = 2.0 ** mid
+            lm = _probe_p65(sh, 4.0)
+            err = abs(lm - 130.0)
+            if err < best_err:
+                best_err = err
+                best_sh = sh
+            if 95.0 <= lm <= 165.0:
+                best_sh = sh
+                break
+            if lm > 130.0:
+                lo_log = mid  # faster shutter -> darker
+            else:
+                hi_log = mid
+        STATE["exposure_shutter"] = round(best_sh, 4)
+        STATE["exposure_fstop"] = 4.0
+        _apply_calibrated_post_process(comp)
+    except Exception:
+        STATE["exposure_shutter"] = 0.0
+        STATE["exposure_bias"] = -2.2
+        _apply_calibrated_post_process(comp)
 
 
 def _sync_camera_transform():
@@ -510,19 +634,7 @@ def _get_or_create_roi_capture(sw: int, sh: int, slot: int = 0):
         comp.always_persist_rendering_state = False
         comp.use_custom_projection_matrix = True
         comp.fov_angle = float(STATE["fov_h_deg"])
-        comp.post_process_blend_weight = 1.0
-        pp = comp.post_process_settings
-        pp.override_auto_exposure_min_brightness = True
-        pp.override_auto_exposure_max_brightness = True
-        pp.auto_exposure_min_brightness = 1.0
-        pp.auto_exposure_max_brightness = 1.0
-        pp.override_auto_exposure_bias = True
-        pp.auto_exposure_bias = -2.2
-        pp.override_bloom_intensity = True
-        pp.bloom_intensity = 0.20
-        pp.override_vignette_intensity = True
-        pp.vignette_intensity = 0.0
-        comp.post_process_settings = pp
+        _apply_calibrated_post_process(comp)
         comp.texture_target = _get_or_create_rt(sw, sh, slot=slot)
         STATE["roi_cap_pool"][key] = cap
 

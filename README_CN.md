@@ -80,6 +80,8 @@ python3 benchmark_suite/agentrender_bench.py --profile full
 
 | 赛道 | 引擎 | 场景 | 分辨率 | `M0_PersistGPU` | `AR` PNG (**加速比**) | `AR` SHM (**加速比**) | PSNR / 11×11 SSIM |
 | :--- | :--- | :--- | :--- | ---: | :---: | :---: | :---: |
+| **`AAA` Blender 官方写实教室** | Blender 4.5 | `Classroom (CC0, 304 物体)` | `1080p@64spp` | `15,740.2 ms` | `574.5 ms` (**27.40×**) | `544.1 ms` (**28.93×**) | **`60.94 dB`** (`0.9999`) |
+| **`AAA` UE5 官方写实建筑室内** | UE 5.9 HWRT | `TP_AEC_ArchvisBP` | `1080p 全帧` / `4K 微距` | `1,477.8` / `3,346.7 ms` | `591.2` (**2.50×**) / `99.2` (**33.75×**) | `369.4` (**4.00×**) / `126.4` (**26.47×**) | **最大差 0** / 4K 原生密度 |
 | **`T1` 全帧逐像素无损** | UE 5.9 HWRT | `UE_S2_IndoorGallery` | `1920×1080` | `143.0 ms` | `39.4 ms` (**3.63×**) | `36.9 ms` (**3.88×**) | **最大通道差 0** (`1.0000`) |
 | **`T1B` 全帧方差自适应** | Blender 4.5 | `S6_Audit_StressLab` | `1080p@64spp` | `27,159.7 ms` | `13,453.2 ms` (**2.02×**) | `13,453.2 ms` (**2.02×**) | `35.57 dB` (`0.9925`) |
 | **`T2` 局部编辑 Strict** | Blender 4.5 | `S5_Mega_Cathedral` | `1080p@32spp` | `13,667.1 ms` | `754.5 ms` (**18.11×**) | `1,178.6 ms` (**11.60×**) | **`58.45 dB`** (`0.9996`) |
@@ -97,9 +99,20 @@ python3 benchmark_suite/agentrender_bench.py --profile full
 | **`T9` VLM 4K 光学微距** | Blender 4.5 | `S6_Audit_StressLab` | `4K→1280×960` | `37,198.8 ms` | `9,198.5 ms` (**4.04×**) | `9,198.5 ms` (**4.04×**) | 4K 原生光学密度 |
 | **`T10A` Best-of-6 图集** | Blender 4.5 | `S6_Audit_StressLab` | `2896×1092` | `19,306.3 ms` | `6,747.5 ms` (**2.86×**) | `6,747.5 ms` (**2.86×**) | 1 次 VLM 评 6 方案 |
 
+### 真实官方 AAA 生产场景大考（零魔改原工程直出）
+
+| 官方生产级场景 | 测试任务 | Baseline (`M0`) | AgentRender 加速 | 加速比 | 画质指标 |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **Blender CC0 `Classroom`** | 1080p `64spp` Strict ROI | `15.74 s` | `0.57 s` PNG / `0.54 s` SHM | **`27.40×` / `28.93×`** | `60.94 dB` · `SSIM 0.9999` · `Seam 63.97 dB` |
+| **Blender CC0 `Classroom`** | `T7` 8 组光源重打光（含自发光窗/灯） | `37.99 s` (16spp) | **`79.35 ms`** | **`478.7×`** | 8 组光源全提取线性重光照 |
+| **Blender CC0 `BMW27`** | 1080p `64spp` Strict ROI (`plate`) | `5.97 s` | **`0.31 s`** | **`18.95×`** | `39.91 dB` · `SSIM 0.9971` · `Seam 49.32 dB` |
+| **Blender CC0 `Barcelona Pavilion`** | 1080p `64spp` Strict ROI | `19.05 s` | **`1.68 s`** | **`11.35×`** | `45.13 dB` · `SSIM 0.9980` · `Seam 42.28 dB` |
+| **UE 5.9 Epic `Archvis /Game/Main`** | 1080p HWRT 10 万勒克斯物理太阳 ROI | `1,145.9 ms` | **`255.0 ms`** | **`4.49×`** | 自动标定物理快门 · `31.97 dB` |
+
 <p align="center">
-  <img src="comparison_gallery/v4_compare_2_S5_MegaCathedral_1080p_StrictROI.png" alt="Blender 1080p 64spp Strict ROI 三联对比（21.68x, 61.3 dB）" width="100%" />
-  <img src="comparison_gallery/v5_compare_UE_S3_HWRT_Lumen_4K.png" alt="UE 5.9 4K HWRT Lumen 池化 ROI 三联对比（19.82x SHM, SSIM 0.9968）" width="100%" />
+  <img src="comparison_gallery/v6_AAA_Blender_Classroom_1080p_StrictROI.png" alt="Blender 官方 CC0 写实教室 1080p 64spp Strict ROI 三联对比（27.40x PNG / 28.93x SHM, 60.94 dB, SSIM 0.9999）" width="100%" />
+  <img src="comparison_gallery/v6_AAA_Blender_Barcelona_1080p_StrictROI.png" alt="Blender 官方 CC0 巴塞罗那馆 1080p 64spp Strict ROI 三联对比（11.35x, 45.13 dB, SSIM 0.998）" width="100%" />
+  <img src="comparison_gallery/v6_AAA_Blender_BMW27_1080p_StrictROI.png" alt="Blender 官方 CC0 BMW27 1080p 64spp Strict ROI 三联对比（18.95x, 39.91 dB, SSIM 0.9971）" width="100%" />
 </p>
 
 *（完整 20 行 CSV 与 JSON 溯源清单见 [`benchmark_suite/agentrender_bench_v1/`](benchmark_suite/agentrender_bench_v1/)。注：在整屏变动 53% / 110 万像素的大特写场景 `S4_Hero_CloseUp` 上，加速比如实收敛至 `1.58×` / `47.24 dB`。）*
