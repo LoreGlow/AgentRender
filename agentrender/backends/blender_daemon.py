@@ -30,6 +30,7 @@ import bpy
 import bpy_extras.object_utils as obj_utils
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from multiprocessing import shared_memory as _shm
 import copy
 import hashlib
 import json
@@ -47,6 +48,16 @@ from mathutils import Matrix, Vector
 PKG_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if PKG_ROOT not in sys.path:
     sys.path.insert(0, PKG_ROOT)
+
+from agentrender.ai_native_ops import (
+    MultiModalSHMPublisher,
+    apply_linear_hdr_postprocess,
+    compute_disocclusion_roi_boxes,
+    compute_variance_adaptive_tiles,
+    pack_contact_sheet_rgba8,
+    recompose_light_groups,
+    reproject_frame_3d,
+)
 
 try:
     from agentrender.native_bridge import MetalNativeAccelerator
@@ -1097,6 +1108,45 @@ def _project_pts_to_box(scene, cam, pts, pad: float):
     return (round(u_min, 5), round(v_min, 5), round(u_max, 5), round(v_max, 5))
 
 
+def _get_evaluated_world_bounds_pts(obj):
+    """Returns 8 world-space AABB corners; uses real-time evaluated depsgraph mesh for Skinned/Cloth/GN deformers (#6)."""
+    needs_eval = (
+        obj.type == 'MESH'
+        and (
+            bool(getattr(obj.data, "shape_keys", None))
+            or any(
+                m.type in ('ARMATURE', 'CLOTH', 'SOFT_BODY', 'NODES', 'DISPLACE', 'LATTICE', 'WAVE', 'SIMPLE_DEFORM', 'SURFACE_DEFORM')
+                for m in obj.modifiers
+            )
+        )
+    )
+    if needs_eval:
+        try:
+            depsgraph = bpy.context.evaluated_depsgraph_get()
+            obj_eval = obj.evaluated_get(depsgraph)
+            mesh_eval = obj_eval.to_mesh()
+            try:
+                n_verts = len(mesh_eval.vertices)
+                if n_verts > 0:
+                    coords = np.empty(n_verts * 3, dtype=np.float32)
+                    mesh_eval.vertices.foreach_get("co", coords)
+                    pts_local = coords.reshape((n_verts, 3))
+                    mn = pts_local.min(axis=0)
+                    mx = pts_local.max(axis=0)
+                    mat = obj_eval.matrix_world
+                    return [
+                        mat @ Vector((float(x), float(y), float(z)))
+                        for x in (mn[0], mx[0])
+                        for y in (mn[1], mx[1])
+                        for z in (mn[2], mx[2])
+                    ]
+            finally:
+                obj_eval.to_mesh_clear()
+        except Exception:
+            pass
+    return [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+
+
 def project_single_object_roi_tiles(scene, obj_name: str, pad: float = 0.038, include_shadow_cone: bool = True):
     """Returns 1-2 compact disjoint screen ROIs ([actor] or [actor, shadow]) to prevent diagonal shadow AABB bloat."""
     obj = bpy.data.objects.get(obj_name)
@@ -1108,7 +1158,7 @@ def project_single_object_roi_tiles(scene, obj_name: str, pad: float = 0.038, in
                      for dx in (-0.9, 0.9) for dy in (-0.9, 0.9) for dz in (-0.9, 0.9)]
         b = _project_pts_to_box(scene, cam, actor_pts, pad)
         return [b] if b else []
-    actor_pts = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+    actor_pts = _get_evaluated_world_bounds_pts(obj)
     shadow_pts = []
     if include_shadow_cone and actor_pts:
         z_min = min(p.z for p in actor_pts)
@@ -2294,11 +2344,15 @@ def handle_request(req: dict) -> dict:
             need_spillover = bool(scene.use_nodes) and use_crop and (not bool(scene.render.film_transparent))
 
             # Sticky border state (`use_border=True`, `use_crop_to_border=use_crop`) avoids 270 ms OIDN reallocation!
+            output_format = str(req.get("output_format", "png")).strip().lower()
+            write_disk = output_format not in ("memory", "shm")
             set_rna_if_changed(scene.render, "use_border", True)
             set_rna_if_changed(scene.render, "use_crop_to_border", use_crop)
             set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW' if has_metal else 'PNG')
             ext_patch = ".tga" if has_metal else ".png"
 
+            shm_name = None
+            shm_rev = None
             try:
                 for r_idx, roi in enumerate(rois):
                     set_rna_if_changed(scene.render, "border_min_x", roi[0])
@@ -2312,7 +2366,7 @@ def handle_request(req: dict) -> dict:
                     composite_roi_onto_target_cache(
                         STATE["still_cache"],
                         patch_path,
-                        out_path if is_last else None,
+                        (out_path if (is_last and write_disk) else None),
                         roi,
                         inset=2,
                         feather=8,
@@ -2323,7 +2377,38 @@ def handle_request(req: dict) -> dict:
                     except OSError:
                         pass
 
-                nbytes = verify_rendered_output(out_path, w, h)
+                if write_disk:
+                    nbytes = verify_rendered_output(out_path, w, h)
+                else:
+                    arr_u8 = STATE["still_cache"]["rgba8"]
+                    if arr_u8 is None:
+                        raise RuntimeError("SHM output requested without Metal RGBA8 cache")
+                    raw = np.ascontiguousarray(arr_u8, dtype=np.uint8)
+                    need = raw.nbytes
+                    blk = STATE.get("shm_block")
+                    if blk is not None and STATE.get("shm_size", 0) < need:
+                        try:
+                            blk.close()
+                            blk.unlink()
+                        except Exception:
+                            pass
+                        STATE["shm_block"] = None
+                        STATE["shm_size"] = 0
+                    if STATE.get("shm_block") is None:
+                        sn = f"ar_bl_shm_{os.getpid()}"
+                        try:
+                            old = _shm.SharedMemory(name=sn)
+                            old.close()
+                            old.unlink()
+                        except FileNotFoundError:
+                            pass
+                        STATE["shm_block"] = _shm.SharedMemory(name=sn, create=True, size=need)
+                        STATE["shm_size"] = need
+                    STATE["shm_block"].buf[:need] = raw.tobytes()
+                    STATE["shm_rev"] = int(STATE.get("shm_rev", 0)) + 1
+                    shm_name = STATE["shm_block"].name
+                    shm_rev = STATE["shm_rev"]
+                    nbytes = need
             except Exception as exc:
                 STATE["still_cache"]["rgba8"] = backup_u8
                 STATE["still_cache"]["rgba_f32"] = backup_f32
@@ -2333,10 +2418,11 @@ def handle_request(req: dict) -> dict:
             STATE["still_cache"]["scene_rev"] = STATE["scene_rev"]
             STATE["dirty_objects"].clear()
             STATE["dirty_pre_rois"].clear()
-            return {
+            res_roi = {
                 "ok": True,
                 "mode": "cycles_roi",
                 "quality_mode": quality_mode,
+                "output_format": output_format,
                 "roi_promoted_to_full": False,
                 "roi": rois[0],
                 "rois": rois,
@@ -2348,6 +2434,10 @@ def handle_request(req: dict) -> dict:
                 "telemetry": get_effective_cycles_telemetry(scene, quality_mode, w, h),
                 "ms": round((time.perf_counter() - t0) * 1000, 2),
             }
+            if shm_name:
+                res_roi["shm_name"] = shm_name
+                res_roi["shm_rev"] = shm_rev
+            return res_roi
 
         return {"ok": False, "error": f"Unknown mode: {mode}"}
 
@@ -2744,6 +2834,697 @@ def handle_request(req: dict) -> dict:
             "ms": total_ms,
             "ms_per_frame": round(total_ms / max(1, len(frame_paths)), 2),
         }
+
+    # =====================================================================
+    # v6.0 AI-Native Tier 1 + Tier 2 Primitives
+    #   #2 render_relight_basis / relight_instant (Linear Light-Group AOVs)
+    #   #3 postprocess_instant (Linear HDR + Z-Depth <5ms Post-Process)
+    #   #13 focus_crop (VLM Foveated 4K-Equivalent Optical Macro Zoom)
+    #   #14 batch_variants (Speculative Best-of-N VLM Contact Sheet Atlas)
+    #   #12 render_multimodal (Single-Pass RGB+Depth+Normal+Mask SHM Pack)
+    #   #10 render_moving_camera_reproj (Bidirectional 3D Depth Reprojection)
+    # =====================================================================
+    if op == "render_relight_basis":
+        w = int(req.get("w", 960))
+        h = int(req.get("h", 540))
+        samples = int(req.get("samples", 32))
+        out_path = _safe_resolve_output_path(req.get("out", "relight_basis.png"))
+        vl = scene.view_layers[0]
+        lights = [o for o in scene.objects if o.type == 'LIGHT' and not o.hide_render]
+
+        # Save original lightgroup & compositor state
+        orig_use_nodes = bool(scene.use_nodes)
+        orig_lg_map = {o.name: getattr(o, "lightgroup", "") for o in lights}
+        orig_world_lg = getattr(scene.world, "lightgroup", "") if scene.world else ""
+        orig_pass_z = bool(vl.use_pass_z)
+
+        lg_to_light = {}
+        tmp_dir = os.path.join(SHM_DIR, f"lg_{int(time.time()*1000)}")
+        os.makedirs(tmp_dir, exist_ok=True)
+        temp_nodes = []
+        try:
+            existing_lgs = {lg.name for lg in vl.lightgroups}
+            for idx, lo in enumerate(lights):
+                lg_name = f"AR_LG_{idx}"
+                if lg_name not in existing_lgs:
+                    vl.lightgroups.add(name=lg_name)
+                    existing_lgs.add(lg_name)
+                lo.lightgroup = lg_name
+                lg_to_light[lg_name] = lo.name
+            if scene.world is not None:
+                wlg = "AR_LG_World"
+                if wlg not in existing_lgs:
+                    vl.lightgroups.add(name=wlg)
+                    existing_lgs.add(wlg)
+                scene.world.lightgroup = wlg
+                lg_to_light[wlg] = "World"
+
+            vl.use_pass_z = True
+            scene.use_nodes = True
+            nt = scene.node_tree
+            rl = next((n for n in nt.nodes if n.type == 'R_LAYERS'), None)
+            if rl is None:
+                rl = nt.nodes.new('CompositorNodeRLayers')
+                temp_nodes.append(rl)
+
+            fout = nt.nodes.new('CompositorNodeOutputFile')
+            temp_nodes.append(fout)
+            fout.base_path = tmp_dir
+            fout.format.file_format = 'OPEN_EXR'
+            fout.format.color_depth = '32'
+            fout.format.color_mode = 'RGBA'
+            fout.file_slots.clear()
+
+            # Combined + Depth + each Light Group AOV
+            slot_names = [("Combined", "Image"), ("Depth", "Depth")]
+            for lg_name in lg_to_light.keys():
+                sock_name = f"Combined_{lg_name}"
+                if sock_name in rl.outputs:
+                    slot_names.append((lg_name, sock_name))
+
+            for prefix_s, sock_name in slot_names:
+                fout.file_slots.new(prefix_s + "_")
+                nt.links.new(rl.outputs[sock_name], fout.inputs[-1])
+
+            configure_cycles_engine(scene, quality_mode="strict", requested_samples=samples)
+            set_rna_if_changed(scene.render, "use_border", False)
+            set_rna_if_changed(scene.render, "use_crop_to_border", False)
+            set_rna_if_changed(scene.render, "resolution_x", w)
+            set_rna_if_changed(scene.render, "resolution_y", h)
+            set_rna_if_changed(scene.render.image_settings, "file_format", 'PNG')
+            scene.render.filepath = out_path
+            bpy.ops.render.render(write_still=True)
+
+            def _load_exr_topdown(prefix_s: str):
+                matches = [f for f in os.listdir(tmp_dir) if f.startswith(prefix_s + "_") and f.endswith(".exr")]
+                if not matches:
+                    return None
+                arr = load_rgba_numpy(os.path.join(tmp_dir, matches[0]))
+                return np.ascontiguousarray(arr[::-1])  # top-down float32 (H, W, 4)
+
+            comb_hdr = _load_exr_topdown("Combined")
+            depth_arr = _load_exr_topdown("Depth")
+            depth_m = np.ascontiguousarray(depth_arr[:, :, 0], dtype=np.float32) if depth_arr is not None else None
+
+            basis_aovs = {}
+            sum_lg = np.zeros((h, w, 3), dtype=np.float32)
+            for lg_name, obj_label in lg_to_light.items():
+                aov = _load_exr_topdown(lg_name)
+                if aov is not None:
+                    basis_aovs[obj_label] = aov[:, :, :3].copy()
+                    sum_lg += aov[:, :, :3]
+            residual = (comb_hdr[:, :, :3] - sum_lg) if comb_hdr is not None else None
+
+            STATE["relight_cache"] = {
+                "w": w, "h": h, "basis": basis_aovs, "residual": residual,
+                "combined_hdr": comb_hdr, "depth_m": depth_m,
+            }
+            STATE["hdr_cache"] = {"w": w, "h": h, "hdr": comb_hdr, "depth_m": depth_m}
+        finally:
+            for tn in temp_nodes:
+                try:
+                    scene.node_tree.nodes.remove(tn)
+                except Exception:
+                    pass
+            scene.use_nodes = orig_use_nodes
+            vl.use_pass_z = orig_pass_z
+            for oname, olg in orig_lg_map.items():
+                o = bpy.data.objects.get(oname)
+                if o is not None:
+                    o.lightgroup = olg
+            if scene.world is not None:
+                scene.world.lightgroup = orig_world_lg
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        return {
+            "ok": True,
+            "op": "render_relight_basis",
+            "res": f"{w}x{h}",
+            "light_groups": list(STATE["relight_cache"]["basis"].keys()),
+            "path": out_path,
+            "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    if op == "relight_instant":
+        rc = STATE.get("relight_cache")
+        if not rc or not rc.get("basis"):
+            return {"ok": False, "error": "No relight basis cached. Call render_relight_basis first."}
+        raw_weights = req.get("weights") or {}
+        weights = {}
+        for k, v in raw_weights.items():
+            if isinstance(v, dict):
+                sc = float(v.get("intensity_scale", 1.0))
+                tint = tuple(float(c) for c in v.get("tint", (1.0, 1.0, 1.0)))
+            else:
+                sc = float(v)
+                tint = (1.0, 1.0, 1.0)
+            weights[k] = (sc, tint)
+        exposure_ev = float(req.get("exposure_ev", 0.0))
+        tonemap = str(req.get("tonemap", "agx"))
+        output_format = str(req.get("output_format", "png")).strip().lower()
+        out_path = _safe_resolve_output_path(req.get("out", "relight_out.png"))
+
+        hdr_new, rgba8 = recompose_light_groups(
+            rc["basis"], weights, base_residual=rc.get("residual"),
+            exposure_ev=exposure_ev, tonemap=tonemap,
+        )
+        STATE["hdr_cache"] = {"w": rc["w"], "h": rc["h"], "hdr": hdr_new, "depth_m": rc.get("depth_m")}
+
+        shm_info = None
+        if output_format in ("shm", "memory"):
+            pub = STATE.setdefault("mm_pub", MultiModalSHMPublisher("ar_bl_mm"))
+            shm_info = pub.publish({"rgb": rgba8})
+        else:
+            if METAL_ACC and METAL_ACC.available:
+                METAL_ACC.save_png_rgba8(out_path, rgba8)
+            else:
+                from PIL import Image as _PILImage
+                _PILImage.fromarray(rgba8, mode="RGBA").save(out_path)
+        res = {
+            "ok": True, "op": "relight_instant", "res": f"{rc['w']}x{rc['h']}",
+            "output_format": output_format, "path": out_path,
+            "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+        if shm_info:
+            res.update({"shm_name": shm_info["shm_name"], "shm_rev": shm_info["shm_rev"]})
+        return res
+
+    if op == "postprocess_instant":
+        hc = STATE.get("hdr_cache")
+        if not hc or hc.get("hdr") is None:
+            return {"ok": False, "error": "No linear HDR buffer cached. Call render_relight_basis or render_multimodal first."}
+        output_format = str(req.get("output_format", "png")).strip().lower()
+        out_path = _safe_resolve_output_path(req.get("out", "postprocess_out.png"))
+        wb = tuple(float(c) for c in req.get("white_balance_rgb", (1.0, 1.0, 1.0)))
+        rgba8 = apply_linear_hdr_postprocess(
+            hc["hdr"],
+            exposure_ev=float(req.get("exposure_ev", 0.0)),
+            white_balance_rgb=wb,
+            contrast=float(req.get("contrast", 1.0)),
+            saturation=float(req.get("saturation", 1.0)),
+            tonemap=str(req.get("tonemap", "agx")),
+            bloom_strength=float(req.get("bloom_strength", 0.0)),
+            bloom_threshold=float(req.get("bloom_threshold", 1.0)),
+            depth_m=hc.get("depth_m"),
+            dof_focus_dist=float(req["dof_focus_dist"]) if req.get("dof_focus_dist") is not None else None,
+            dof_strength=float(req.get("dof_strength", 0.0)),
+        )
+        shm_info = None
+        if output_format in ("shm", "memory"):
+            pub = STATE.setdefault("mm_pub", MultiModalSHMPublisher("ar_bl_mm"))
+            shm_info = pub.publish({"rgb": rgba8})
+        else:
+            if METAL_ACC and METAL_ACC.available:
+                METAL_ACC.save_png_rgba8(out_path, rgba8)
+            else:
+                from PIL import Image as _PILImage
+                _PILImage.fromarray(rgba8, mode="RGBA").save(out_path)
+        res = {
+            "ok": True, "op": "postprocess_instant", "res": f"{hc['w']}x{hc['h']}",
+            "output_format": output_format, "path": out_path,
+            "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+        if shm_info:
+            res.update({"shm_name": shm_info["shm_name"], "shm_rev": shm_info["shm_rev"]})
+        return res
+
+    if op == "focus_crop":
+        # #13 VLM Foveated Optical Macro Zoom: 4K-equivalent pixel density inside a compact crop!
+        target_obj = req.get("obj")
+        virtual_w = int(req.get("virtual_w", 3840))
+        virtual_h = int(req.get("virtual_h", 2160))
+        samples = int(req.get("samples", 32))
+        pad = float(req.get("pad", 0.02))
+        out_path = _safe_resolve_output_path(req.get("out", "focus_crop.png"))
+        box = project_single_object_roi(scene, target_obj, pad=pad, include_shadow_cone=False) if target_obj else None
+        if box is None:
+            return {"ok": False, "error": f"focus_crop could not project object '{target_obj}'"}
+        q_box = quantize_roi_for_buffer_reuse(box, virtual_w, virtual_h, bucket_px=64, use_hysteresis=False)
+        cw = max(64, int(round((q_box[2] - q_box[0]) * virtual_w)))
+        ch = max(64, int(round((q_box[3] - q_box[1]) * virtual_h)))
+
+        configure_cycles_engine(scene, quality_mode="strict", requested_samples=samples)
+        set_rna_if_changed(scene.render, "resolution_x", virtual_w)
+        set_rna_if_changed(scene.render, "resolution_y", virtual_h)
+        set_rna_if_changed(scene.render, "use_border", True)
+        set_rna_if_changed(scene.render, "use_crop_to_border", True)
+        set_rna_if_changed(scene.render, "border_min_x", q_box[0])
+        set_rna_if_changed(scene.render, "border_min_y", q_box[1])
+        set_rna_if_changed(scene.render, "border_max_x", q_box[2])
+        set_rna_if_changed(scene.render, "border_max_y", q_box[3])
+        set_rna_if_changed(scene.render.image_settings, "file_format", 'PNG')
+        scene.render.filepath = out_path
+        bpy.ops.render.render(write_still=True)
+        area_frac = round((q_box[2] - q_box[0]) * (q_box[3] - q_box[1]), 4)
+        return {
+            "ok": True, "op": "focus_crop", "obj": target_obj,
+            "virtual_res": f"{virtual_w}x{virtual_h}", "crop_res": f"{cw}x{ch}",
+            "area_fraction": area_frac, "roi": q_box, "path": out_path,
+            "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    if op == "batch_variants":
+        # #14 Speculative Best-of-N Candidate Exploration -> Single VLM Contact Sheet Atlas!
+        variants = req.get("variants") or []
+        if not variants:
+            return {"ok": False, "error": "batch_variants requires non-empty 'variants' list."}
+        w = int(req.get("w", 960))
+        h = int(req.get("h", 540))
+        samples = int(req.get("samples", 16))
+        cols = int(req.get("cols", 3))
+        out_path = _safe_resolve_output_path(req.get("out", "batch_variants_atlas.png"))
+
+        # Ensure shared static base frame is cached once
+        valid, _ = validate_still_cache_for_roi(scene, w, h, scene.frame_current, "strict", samples, False)
+        if not valid:
+            base_p = os.path.join(SHM_DIR, "_bv_base.png")
+            _execute_full_cycles_render(scene, w, h, scene.frame_current, base_p, {"samples": samples}, quality_mode="strict")
+            try:
+                os.remove(base_p)
+            except OSError:
+                pass
+        base_snapshot = STATE["still_cache"]["rgba8"].copy()
+
+        tiles = []
+        variant_meta = []
+        for idx, var in enumerate(variants):
+            obj_name = var.get("obj")
+            o = bpy.data.objects.get(obj_name) if obj_name else None
+            if o is None:
+                continue
+            orig_loc = o.location.copy()
+            orig_rot = o.rotation_euler.copy()
+            orig_mat = o.active_material
+            try:
+                pre_roi = project_single_object_roi(scene, obj_name, pad=0.04)
+                if any(k in var for k in ("dx", "dy", "dz")):
+                    o.location.x += float(var.get("dx", 0.0))
+                    o.location.y += float(var.get("dy", 0.0))
+                    o.location.z += float(var.get("dz", 0.0))
+                if "color" in var:
+                    handle_request({"op": "set_material", "obj": obj_name, "color": var["color"], "roughness": var.get("roughness", 0.35), "metallic": var.get("metallic", 0.0)})
+                bpy.context.view_layer.update()
+                STATE["dirty_objects"].add(obj_name)
+                if pre_roi:
+                    STATE["dirty_pre_rois"][obj_name] = pre_roi
+                STATE["still_cache"]["rgba8"] = base_snapshot.copy()
+                r_v = handle_request({
+                    "op": "render", "mode": "cycles_roi", "quality_mode": "strict",
+                    "output_format": "shm", "w": w, "h": h, "samples": samples, "out": f"_bv_{idx}.png",
+                })
+                assert r_v.get("ok"), r_v
+                tiles.append(STATE["still_cache"]["rgba8"].copy())
+                variant_meta.append({"index": idx + 1, "label": var.get("label", f"V{idx+1}"), "ms": r_v.get("ms")})
+            finally:
+                o.location = orig_loc
+                o.rotation_euler = orig_rot
+                o.active_material = orig_mat
+                bpy.context.view_layer.update()
+                STATE["still_cache"]["rgba8"] = base_snapshot.copy()
+                STATE["dirty_objects"].clear()
+                STATE["dirty_pre_rois"].clear()
+
+        atlas = pack_contact_sheet_rgba8(tiles, cols=cols)
+        if METAL_ACC and METAL_ACC.available:
+            METAL_ACC.save_png_rgba8(out_path, atlas)
+        else:
+            from PIL import Image as _PILImage
+            _PILImage.fromarray(atlas, mode="RGBA").save(out_path)
+        return {
+            "ok": True, "op": "batch_variants", "num_variants": len(tiles),
+            "atlas_res": f"{atlas.shape[1]}x{atlas.shape[0]}", "variants": variant_meta,
+            "path": out_path, "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    if op == "render_multimodal":
+        # #12 Single-Pass Multi-Modal Ground-Truth Tensor Pack (RGB + Depth + Normal + Instance Mask) via SHM!
+        w = int(req.get("w", 960))
+        h = int(req.get("h", 540))
+        samples = int(req.get("samples", 16))
+        out_path = _safe_resolve_output_path(req.get("out", "multimodal_rgb.png"))
+        vl = scene.view_layers[0]
+
+        orig_use_nodes = bool(scene.use_nodes)
+        orig_z, orig_n, orig_ob = bool(vl.use_pass_z), bool(vl.use_pass_normal), bool(vl.use_pass_object_index)
+        mesh_objs = [o for o in scene.objects if o.type == 'MESH' and not o.hide_render]
+        orig_pidx = {o.name: int(o.pass_index) for o in mesh_objs}
+        id_map = {}
+        tmp_dir = os.path.join(SHM_DIR, f"mm_{int(time.time()*1000)}")
+        os.makedirs(tmp_dir, exist_ok=True)
+        temp_nodes = []
+        try:
+            for idx, o in enumerate(mesh_objs, start=1):
+                o.pass_index = idx
+                id_map[idx] = {"name": o.name, "bbox_3d": get_world_bbox(o)}
+
+            vl.use_pass_z = True
+            vl.use_pass_normal = True
+            vl.use_pass_object_index = True
+            scene.use_nodes = True
+            nt = scene.node_tree
+            rl = next((n for n in nt.nodes if n.type == 'R_LAYERS'), None)
+            if rl is None:
+                rl = nt.nodes.new('CompositorNodeRLayers')
+                temp_nodes.append(rl)
+
+            fout = nt.nodes.new('CompositorNodeOutputFile')
+            temp_nodes.append(fout)
+            fout.base_path = tmp_dir
+            fout.format.file_format = 'OPEN_EXR'
+            fout.format.color_depth = '32'
+            fout.format.color_mode = 'RGBA'
+            fout.file_slots.clear()
+
+            for pfx, sock in [("Image", "Image"), ("Depth", "Depth"), ("Normal", "Normal"), ("IndexOB", "IndexOB")]:
+                if sock in rl.outputs:
+                    fout.file_slots.new(pfx + "_")
+                    nt.links.new(rl.outputs[sock], fout.inputs[-1])
+
+            configure_cycles_engine(scene, quality_mode="strict", requested_samples=samples)
+            set_rna_if_changed(scene.render, "use_border", False)
+            set_rna_if_changed(scene.render, "use_crop_to_border", False)
+            set_rna_if_changed(scene.render, "resolution_x", w)
+            set_rna_if_changed(scene.render, "resolution_y", h)
+            set_rna_if_changed(scene.render.image_settings, "file_format", 'PNG')
+            scene.render.filepath = out_path
+            bpy.ops.render.render(write_still=True)
+
+            def _load_mm_exr(pfx: str):
+                ms = [f for f in os.listdir(tmp_dir) if f.startswith(pfx + "_") and f.endswith(".exr")]
+                if not ms:
+                    return None
+                return np.ascontiguousarray(load_rgba_numpy(os.path.join(tmp_dir, ms[0]))[::-1])
+
+            hdr_arr = _load_mm_exr("Image")
+            z_arr = _load_mm_exr("Depth")
+            n_arr = _load_mm_exr("Normal")
+            ob_arr = _load_mm_exr("IndexOB")
+
+            rgb_u8 = METAL_ACC.load_png_rgba8(out_path) if (METAL_ACC and METAL_ACC.available) else apply_linear_hdr_postprocess(hdr_arr, tonemap="agx")
+            depth_m = np.ascontiguousarray(z_arr[:, :, 0], dtype=np.float32) if z_arr is not None else np.zeros((h, w), dtype=np.float32)
+            normal_xyz = np.ascontiguousarray(n_arr[:, :, :3], dtype=np.float32) if n_arr is not None else np.zeros((h, w, 3), dtype=np.float32)
+            mask_id = np.ascontiguousarray(np.rint(ob_arr[:, :, 0]), dtype=np.int32) if ob_arr is not None else np.zeros((h, w), dtype=np.int32)
+
+            STATE["hdr_cache"] = {"w": w, "h": h, "hdr": hdr_arr, "depth_m": depth_m}
+            pub = STATE.setdefault("mm_pub", MultiModalSHMPublisher("ar_bl_mm"))
+            shm_desc = pub.publish({
+                "rgb": rgb_u8,
+                "depth_m": depth_m,
+                "normal": normal_xyz,
+                "mask_id": mask_id,
+            })
+        finally:
+            for tn in temp_nodes:
+                try:
+                    scene.node_tree.nodes.remove(tn)
+                except Exception:
+                    pass
+            scene.use_nodes = orig_use_nodes
+            vl.use_pass_z, vl.use_pass_normal, vl.use_pass_object_index = orig_z, orig_n, orig_ob
+            for oname, pid in orig_pidx.items():
+                o = bpy.data.objects.get(oname)
+                if o is not None:
+                    o.pass_index = pid
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        return {
+            "ok": True,
+            "op": "render_multimodal",
+            "res": f"{w}x{h}",
+            "path": out_path,
+            "shm": shm_desc,
+            "num_instances": len(id_map),
+            "objects": id_map,
+            "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    if op == "render_moving_camera_reproj":
+        # #10 Moving-Camera Bidirectional Keyframe 3D Depth Reprojection + Sparse Disocclusion Inpainting!
+        f_start = int(req.get("frame_start", 1))
+        f_end = int(req.get("frame_end", 9))
+        stride = max(2, int(req.get("keyframe_stride", 4)))
+        w = int(req.get("w", 960))
+        h = int(req.get("h", 540))
+        samples = int(req.get("samples", 24))
+        out_dir_rel = req.get("out_dir", "moving_cam_reproj")
+        out_dir_abs = _safe_resolve_output_path(out_dir_rel)
+        os.makedirs(out_dir_abs, exist_ok=True)
+
+        frames = list(range(f_start, f_end + 1))
+        kf_frames = sorted(set([frames[0], frames[-1]] + frames[::stride]))
+        cam = scene.camera
+        # Pinhole intrinsics from Blender camera
+        sensor_w = float(cam.data.sensor_width)
+        lens = float(cam.data.lens)
+        fx = w * (lens / sensor_w)
+        fy = fx
+        cx, cy = w * 0.5, h * 0.5
+
+        def _render_rgb_depth(fnum: int, spp_val: int, fpath_out: str):
+            scene.frame_set(fnum)
+            bpy.context.view_layer.update()
+            c2w = np.array(cam.matrix_world, dtype=np.float32)
+            r_mm = handle_request({"op": "render_multimodal", "w": w, "h": h, "samples": spp_val, "out": fpath_out})
+            assert r_mm["ok"], r_mm
+            from agentrender.ai_native_ops import read_multimodal_shm_pack
+            pack = read_multimodal_shm_pack(r_mm["shm"])
+            return pack["rgb"], pack["depth_m"], c2w
+
+        kf_data = {}
+        out_paths = {}
+        for kf in kf_frames:
+            fp = os.path.join(out_dir_abs, f"frame_{kf:04d}.png")
+            rgb_kf, z_kf, c2w_kf = _render_rgb_depth(kf, samples, fp)
+            kf_data[kf] = (rgb_kf, z_kf, c2w_kf, np.linalg.inv(c2w_kf).astype(np.float32))
+            out_paths[kf] = fp
+
+        reproj_stats = []
+        for fnum in frames:
+            if fnum in kf_data:
+                continue
+            prev_kf = max(k for k in kf_frames if k < fnum)
+            next_kf = min(k for k in kf_frames if k > fnum)
+            fp = os.path.join(out_dir_abs, f"frame_{fnum:04d}.png")
+            # Fast 1-spp geometry depth pass (~40 ms) to get exact 3D depth for this camera pose
+            z_tmp = os.path.join(out_dir_abs, f"_z_{fnum}.png")
+            _, z_dst, c2w_dst = _render_rgb_depth(fnum, 1, z_tmp)
+            try:
+                os.remove(z_tmp)
+            except OSError:
+                pass
+
+            rgb_p, z_p, _, w2c_p = kf_data[prev_kf]
+            rgb_n, z_n, _, w2c_n = kf_data[next_kf]
+            warp_p, val_p = reproject_frame_3d(rgb_p, z_dst, c2w_dst, w2c_p, fx, fy, cx, cy, src_depth_m=z_p)
+            warp_n, val_n = reproject_frame_3d(rgb_n, z_dst, c2w_dst, w2c_n, fx, fy, cx, cy, src_depth_m=z_n)
+
+            alpha_t = float(fnum - prev_kf) / float(next_kf - prev_kf)
+            both = val_p & val_n
+            only_p = val_p & (~val_n)
+            only_n = (~val_p) & val_n
+            fused = np.zeros_like(warp_p)
+            fused[both] = np.clip(np.rint(warp_p[both] * (1.0 - alpha_t) + warp_n[both] * alpha_t), 0, 255).astype(np.uint8)
+            fused[only_p] = warp_p[only_p]
+            fused[only_n] = warp_n[only_n]
+            valid_any = val_p | val_n
+            hole_frac = round(float(1.0 - valid_any.mean()), 4)
+
+            # Sparse disocclusion inpainting: ONLY path-trace holes if >0.2% pixels are disoccluded!
+            if hole_frac > 0.002 and hole_frac < 0.45:
+                hole_boxes = compute_disocclusion_roi_boxes(valid_any, pad_px=12)
+                if hole_boxes:
+                    hb = quantize_roi_for_buffer_reuse(hole_boxes[0], w, h, bucket_px=64, use_hysteresis=False)
+                    STATE["still_cache"]["rgba8"] = fused.copy()
+                    configure_cycles_engine(scene, quality_mode="strict", requested_samples=samples)
+                    set_rna_if_changed(scene.render, "use_border", True)
+                    set_rna_if_changed(scene.render, "use_crop_to_border", True)
+                    set_rna_if_changed(scene.render, "border_min_x", hb[0])
+                    set_rna_if_changed(scene.render, "border_min_y", hb[1])
+                    set_rna_if_changed(scene.render, "border_max_x", hb[2])
+                    set_rna_if_changed(scene.render, "border_max_y", hb[3])
+                    pp = os.path.join(SHM_DIR, f"_disocc_{fnum:04d}.tga")
+                    set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW')
+                    scene.render.filepath = pp
+                    bpy.ops.render.render(write_still=True)
+                    patch_u8 = METAL_ACC.load_png_rgba8(pp) if (METAL_ACC and METAL_ACC.available) else None
+                    if patch_u8 is not None:
+                        x0 = int(round(hb[0] * w))
+                        y0 = h - int(round(hb[3] * h))
+                        ph, pw = patch_u8.shape[0], patch_u8.shape[1]
+                        sub_hole = ~valid_any[y0 : y0 + ph, x0 : x0 + pw]
+                        fused[y0 : y0 + ph, x0 : x0 + pw][sub_hole] = patch_u8[sub_hole]
+                    try:
+                        os.remove(pp)
+                    except OSError:
+                        pass
+            elif hole_frac >= 0.45:
+                fused, _, _ = _render_rgb_depth(fnum, samples, fp)
+
+            if METAL_ACC and METAL_ACC.available:
+                METAL_ACC.save_png_rgba8(fp, fused)
+            else:
+                from PIL import Image as _PILImage
+                _PILImage.fromarray(fused, mode="RGBA").save(fp)
+            out_paths[fnum] = fp
+            reproj_stats.append({"frame": fnum, "hole_frac": hole_frac})
+
+        return {
+            "ok": True,
+            "op": "render_moving_camera_reproj",
+            "frames": len(frames),
+            "keyframes": kf_frames,
+            "reproj_stats": reproj_stats,
+            "frame_paths": [out_paths[f] for f in frames],
+            "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    if op == "render_adaptive_full":
+        # Route 1: Full-Frame Two-Pass Warp-Coherent Variance-Adaptive Path Tracing!
+        # Works on 100% FULL-FRAME renders (moving camera, global light change, first frame — ZERO cache dependence!)
+        w = int(req.get("w", 1920))
+        h = int(req.get("h", 1080))
+        target_spp = int(req.get("samples", 64))
+        pilot_spp = max(4, int(req.get("pilot_samples", max(8, target_spp // 8))))
+        err_threshold = float(req.get("err_threshold", 0.065))
+        max_tiles = int(req.get("max_tiles", 3))
+        output_format = str(req.get("output_format", "png")).strip().lower()
+        out_path = _safe_resolve_output_path(req.get("out", "adaptive_full.png"))
+
+        vl = scene.view_layers[0]
+        orig_use_nodes = bool(scene.use_nodes)
+        orig_store_dn = bool(getattr(vl.cycles, "denoising_store_passes", False))
+        tmp_dir = os.path.join(SHM_DIR, f"adapt_{int(time.time()*1000)}")
+        os.makedirs(tmp_dir, exist_ok=True)
+        temp_nodes = []
+        t_p1 = 0.0
+        t_p2 = 0.0
+        tiles = []
+        high_var_area = 0.0
+        try:
+            # --- PASS 1: Pilot Full-Frame Render + Exact Monte Carlo Noise Residual ---
+            t10 = time.perf_counter()
+            vl.cycles.denoising_store_passes = True
+            scene.use_nodes = True
+            nt = scene.node_tree
+            rl = next((n for n in nt.nodes if n.type == 'R_LAYERS'), None)
+            if rl is None:
+                rl = nt.nodes.new('CompositorNodeRLayers')
+                temp_nodes.append(rl)
+            fout = nt.nodes.new('CompositorNodeOutputFile')
+            temp_nodes.append(fout)
+            fout.base_path = tmp_dir
+            fout.format.file_format = 'OPEN_EXR'
+            fout.format.color_depth = '16'
+            fout.format.color_mode = 'RGBA'
+            fout.file_slots.clear()
+            for pfx, sock in [("Denoised", "Image"), ("Noisy", "Noisy Image")]:
+                if sock in rl.outputs:
+                    fout.file_slots.new(pfx + "_")
+                    nt.links.new(rl.outputs[sock], fout.inputs[-1])
+
+            configure_cycles_engine(scene, quality_mode="strict", requested_samples=pilot_spp)
+            set_rna_if_changed(scene.render, "use_border", False)
+            set_rna_if_changed(scene.render, "use_crop_to_border", False)
+            set_rna_if_changed(scene.render, "resolution_x", w)
+            set_rna_if_changed(scene.render, "resolution_y", h)
+            has_metal = bool(METAL_ACC and METAL_ACC.available)
+            base_tmp = os.path.join(tmp_dir, "pilot_base.tga" if has_metal else "pilot_base.png")
+            set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW' if has_metal else 'PNG')
+            scene.render.filepath = base_tmp
+            bpy.ops.render.render(write_still=True)
+
+            # Remove EXR output node BEFORE Pass 2 so Pass 2 doesn't waste time writing EXRs!
+            for tn in temp_nodes:
+                try:
+                    scene.node_tree.nodes.remove(tn)
+                except Exception:
+                    pass
+            temp_nodes.clear()
+            scene.use_nodes = orig_use_nodes
+            vl.cycles.denoising_store_passes = orig_store_dn
+
+            def _load_tmp_exr(pfx: str):
+                ms = [f for f in os.listdir(tmp_dir) if f.startswith(pfx + "_") and f.endswith(".exr")]
+                if not ms:
+                    return None
+                return np.ascontiguousarray(load_rgba_numpy(os.path.join(tmp_dir, ms[0]))[::-1])
+
+            dn_hdr = _load_tmp_exr("Denoised")
+            ns_hdr = _load_tmp_exr("Noisy")
+            t_p1 = round((time.perf_counter() - t10) * 1000.0, 2)
+
+            if dn_hdr is not None and ns_hdr is not None:
+                tiles, high_var_area = compute_variance_adaptive_tiles(
+                    ns_hdr, dn_hdr, tile_px=64, err_threshold=err_threshold, max_tiles=max_tiles, max_total_area=0.45
+                )
+
+            # Load converged pilot base into still_cache
+            base_u8 = METAL_ACC.load_png_rgba8(base_tmp) if has_metal else None
+            if base_u8 is None:
+                from PIL import Image as _PILImage
+                base_u8 = np.asarray(_PILImage.open(base_tmp).convert("RGBA"), dtype=np.uint8)
+            STATE["still_cache"]["rgba8"] = base_u8.copy()
+            STATE["still_cache"]["w"] = w
+            STATE["still_cache"]["h"] = h
+
+            # --- PASS 2: Full target_spp ONLY on High-Variance Warp-Coherent Tiles ---
+            t20 = time.perf_counter()
+            write_disk = output_format not in ("memory", "shm")
+            if tiles and has_metal:
+                configure_cycles_engine(scene, quality_mode="strict", requested_samples=target_spp)
+                set_rna_if_changed(scene.render, "use_border", True)
+                set_rna_if_changed(scene.render, "use_crop_to_border", True)
+                set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW')
+                for ti, roi in enumerate(tiles):
+                    set_rna_if_changed(scene.render, "border_min_x", roi[0])
+                    set_rna_if_changed(scene.render, "border_min_y", roi[1])
+                    set_rna_if_changed(scene.render, "border_max_x", roi[2])
+                    set_rna_if_changed(scene.render, "border_max_y", roi[3])
+                    pp = os.path.join(tmp_dir, f"ref_{ti}.tga")
+                    scene.render.filepath = pp
+                    bpy.ops.render.render(write_still=True)
+                    is_last = (ti == len(tiles) - 1)
+                    composite_roi_onto_target_cache(
+                        STATE["still_cache"], pp, (out_path if (is_last and write_disk) else None),
+                        roi, inset=2, feather=12, compensate_spillover=False,
+                    )
+                set_rna_if_changed(scene.render, "use_border", False)
+                set_rna_if_changed(scene.render, "use_crop_to_border", False)
+            elif write_disk:
+                if has_metal:
+                    METAL_ACC.save_png_rgba8(out_path, STATE["still_cache"]["rgba8"])
+                else:
+                    from PIL import Image as _PILImage
+                    _PILImage.fromarray(STATE["still_cache"]["rgba8"], mode="RGBA").save(out_path)
+            t_p2 = round((time.perf_counter() - t20) * 1000.0, 2)
+
+            shm_info = None
+            if not write_disk:
+                pub = STATE.setdefault("mm_pub", MultiModalSHMPublisher("ar_bl_mm"))
+                shm_info = pub.publish({"rgb": STATE["still_cache"]["rgba8"]})
+        finally:
+            for tn in temp_nodes:
+                try:
+                    scene.node_tree.nodes.remove(tn)
+                except Exception:
+                    pass
+            scene.use_nodes = orig_use_nodes
+            vl.cycles.denoising_store_passes = orig_store_dn
+            set_rna_if_changed(scene.render, "use_border", False)
+            set_rna_if_changed(scene.render, "use_crop_to_border", False)
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        res_af = {
+            "ok": True, "op": "render_adaptive_full", "res": f"{w}x{h}",
+            "pilot_spp": pilot_spp, "target_spp": target_spp,
+            "num_refined_tiles": len(tiles), "refined_area_fraction": high_var_area,
+            "pass1_ms": t_p1, "pass2_ms": t_p2,
+            "output_format": output_format, "path": out_path,
+            "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+        if shm_info:
+            res_af.update({"shm_name": shm_info["shm_name"], "shm_rev": shm_info["shm_rev"]})
+        return res_af
 
     if op == "shutdown":
         return {"ok": True, "op": "shutdown", "ms": 0.0}

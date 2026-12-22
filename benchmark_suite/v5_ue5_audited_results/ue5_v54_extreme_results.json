@@ -1,0 +1,27 @@
+{
+  "version": "5.4.0",
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "map": "/Game/AgentRenderBench/UE_S3_OutdoorSunset",
+  "hwrt_video_24f_1080p": {
+    "m0_persist_ms": 4136.86,
+    "m0_fps": 5.85,
+    "ar_png_ms": 1370.85,
+    "ar_png_fps": 18.05,
+    "speedup_png_vs_persist": 3.02,
+    "ar_shm_ms": 614.03,
+    "ar_shm_fps": 49.29,
+    "speedup_shm_vs_persist": 6.74,
+    "stale_mean_psnr_db": 20.97,
+    "ar_mean_psnr_db": 42.47,
+    "ar_min_psnr_db": 35.25,
+    "ar_mean_ssim": 0.9977
+  },
+  "hwrt_multiview_16cam_tier0": {
+    "m0_persist_ms": 638.02,
+    "ar_png_ms": 213.52,
+    "speedup_png_vs_persist": 2.99,
+    "ar_shm_ms": 165.13,
+    "speedup_shm_vs_persist": 3.86,
+    "ms_per_view_shm": 10.32
+  }
+}

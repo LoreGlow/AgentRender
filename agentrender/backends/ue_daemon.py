@@ -1422,10 +1422,14 @@ def handle_request(req: dict) -> dict:
         world = _get_world()
         cap = _ensure_capture_rig()
         comp = cap.capture_component2d
+        output_format = str(req.get("output_format", "png")).strip().lower()
+        write_png = output_format not in ("memory", "shm")
         png_futures = []
-        png_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2) if (HAS_CPP_ZEROCOPY and METAL_ACC and METAL_ACC.available) else None
+        png_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4) if (write_png and HAS_CPP_ZEROCOPY and METAL_ACC and METAL_ACC.available) else None
         has_async_rhi = bool(HAS_CPP_ZEROCOPY and hasattr(unreal.AgentRenderBPLibrary, "enqueue_capture_and_copy"))
         pending_slot = None  # (slot_idx, sw, sh, roi, frame_path)
+        vid_sf_tier = 0 if mode == "video_baseline" else (2 if mode == "video_turbo_roi" else 1)
+        vid_bucket_px = 128 if w >= 1920 else 64
 
         try:
             if mode == "video_baseline":
@@ -1494,7 +1498,8 @@ def handle_request(req: dict) -> dict:
                         comp.texture_target = rt
                         if HAS_CPP_ZEROCOPY:
                             base_buf = _cpp_capture_to_rgba8(comp, w, h).copy()
-                            png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, frame_path, base_buf.copy()))
+                            if write_png:
+                                png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, frame_path, base_buf.copy()))
                         else:
                             comp.capture_scene()
                             unreal.RenderingLibrary.export_render_target(world, rt, out_dir_abs, frame_name)
@@ -1504,7 +1509,7 @@ def handle_request(req: dict) -> dict:
                     else:
                         bs = [b for b in (prev_roi, pre_r, cur_r) if b is not None]
                         u_raw = (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
-                        roi, sw, sh = _quantize_roi(u_raw, w, h, bucket_px=64)
+                        roi, sw, sh = _quantize_roi(u_raw, w, h, bucket_px=vid_bucket_px)
                         area_f = (roi[2] - roi[0]) * (roi[3] - roi[1])
 
                         # Flush pending async slot first if resolution changed or promoting to full frame
@@ -1518,7 +1523,8 @@ def handle_request(req: dict) -> dict:
                             base_buf = METAL_ACC.roi_composite_rgba8_inplace(
                                 base_buf, p_scratch, "", p_roi, inset=2, feather=10, compensate_spillover=True
                             )
-                            png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, p_fpath, base_buf.copy()))
+                            if write_png:
+                                png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, p_fpath, base_buf.copy()))
                             pending_slot = None
 
                         if area_f > 0.62 and HAS_CPP_ZEROCOPY:
@@ -1527,18 +1533,20 @@ def handle_request(req: dict) -> dict:
                             rt_full = _get_or_create_rt(w, h)
                             comp.texture_target = rt_full
                             base_buf = _cpp_capture_to_rgba8(comp, w, h).copy()
-                            png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, frame_path, base_buf.copy()))
+                            if write_png:
+                                png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, frame_path, base_buf.copy()))
                             prev_roi = cur_r
                             frames.append(frame_path)
                             continue
 
                         slot = idx & 1
-                        rt_sub = _get_or_create_rt(sw, sh, slot=slot)
-                        comp.texture_target = rt_sub
-                        comp.use_custom_projection_matrix = True
-                        comp.custom_projection_matrix = _make_ue_subfrustum_matrix(STATE["fov_h_deg"], w, h, roi[0], roi[1], roi[2], roi[3])
+                        roi_comp = _get_or_create_roi_capture(sw, sh, slot=slot)
+                        _set_show_flags_tier(roi_comp, vid_sf_tier)
+                        roi_comp.use_custom_projection_matrix = True
+                        rt_sub = roi_comp.texture_target
+                        roi_comp.custom_projection_matrix = _make_ue_subfrustum_matrix(STATE["fov_h_deg"], w, h, roi[0], roi[1], roi[2], roi[3])
                         if has_async_rhi:
-                            if not unreal.AgentRenderBPLibrary.enqueue_capture_and_copy(comp, slot):
+                            if not unreal.AgentRenderBPLibrary.enqueue_capture_and_copy(roi_comp, slot):
                                 raise RuntimeError(f"enqueue_capture_and_copy failed on frame {f}")
                             if pending_slot is not None:
                                 p_slot, p_sw, p_sh, p_roi, p_fpath = pending_slot
@@ -1550,14 +1558,16 @@ def handle_request(req: dict) -> dict:
                                 base_buf = METAL_ACC.roi_composite_rgba8_inplace(
                                     base_buf, p_scratch, "", p_roi, inset=2, feather=10, compensate_spillover=True
                                 )
-                                png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, p_fpath, base_buf.copy()))
+                                if write_png:
+                                    png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, p_fpath, base_buf.copy()))
                             pending_slot = (slot, sw, sh, roi, frame_path)
                         elif HAS_CPP_ZEROCOPY:
-                            patch_buf = _cpp_capture_to_rgba8(comp, sw, sh)
+                            patch_buf = _cpp_capture_to_rgba8(roi_comp, sw, sh)
                             base_buf = METAL_ACC.roi_composite_rgba8_inplace(
                                 base_buf, patch_buf, "", roi, inset=2, feather=10, compensate_spillover=True
                             )
-                            png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, frame_path, base_buf.copy()))
+                            if write_png:
+                                png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, frame_path, base_buf.copy()))
                         else:
                             comp.capture_scene()
                             pn = f"_ue_vpatch_{f:04d}.png"
@@ -1591,15 +1601,21 @@ def handle_request(req: dict) -> dict:
                 base_buf = METAL_ACC.roi_composite_rgba8_inplace(
                     base_buf, p_scratch, "", p_roi, inset=2, feather=10, compensate_spillover=True
                 )
-                png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, p_fpath, base_buf.copy()))
+                if write_png:
+                    png_futures.append(png_pool.submit(METAL_ACC.save_png_rgba8, p_fpath, base_buf.copy()))
 
             for fut in png_futures:
                 fut.result()
 
-            # Verify every single rendered frame exists and is non-empty before returning ok=True
-            for fp in frames:
-                if not os.path.isfile(fp) or os.path.getsize(fp) <= 0:
-                    raise RuntimeError(f"Video output frame missing or empty: {fp}")
+            shm_name = None
+            shm_rev = None
+            if not write_png and base_buf is not None:
+                shm_name, shm_rev = _publish_to_shm(base_buf)
+            elif write_png:
+                # Verify every single rendered frame exists and is non-empty before returning ok=True
+                for fp in frames:
+                    if not os.path.isfile(fp) or os.path.getsize(fp) <= 0:
+                        raise RuntimeError(f"Video output frame missing or empty: {fp}")
         finally:
             if png_pool is not None:
                 png_pool.shutdown(wait=True)
@@ -1634,15 +1650,11 @@ def handle_request(req: dict) -> dict:
         tile_w = int(req.get("tile_w", 480))
         tile_h = int(req.get("tile_h", 270))
         tier = int(req.get("tier", 2))
+        output_format = str(req.get("output_format", "png")).strip().lower()
         fname = req.get("out", "ue_batch_multiview_atlas.png")
         out_path = _safe_resolve_output_path(fname)
         atlas_w = cols * tile_w
         atlas_h = rows * tile_h
-
-        cap = _ensure_capture_rig()
-        comp = cap.capture_component2d
-        comp.use_custom_projection_matrix = False
-        _set_show_flags_tier(comp, tier)
 
         orig_loc = STATE["cam_loc"]
         orig_rot = STATE["cam_rot"]
@@ -1673,13 +1685,14 @@ def handle_request(req: dict) -> dict:
                     STATE["cam_rot"] = (pitch, yaw, 0.0)
                 elif "rotation" in v:
                     STATE["cam_rot"] = tuple(float(x) for x in v["rotation"])
-                _sync_camera_transform()
 
                 slot = i & 1
-                rt = _get_or_create_rt(tile_w, tile_h, slot=slot)
-                comp.texture_target = rt
+                mv_comp = _get_or_create_roi_capture(tile_w, tile_h, slot=slot)
+                mv_comp.use_custom_projection_matrix = False
+                _set_show_flags_tier(mv_comp, tier)
+                rt = mv_comp.texture_target
                 if has_async:
-                    if not unreal.AgentRenderBPLibrary.enqueue_capture_and_copy(comp, slot):
+                    if not unreal.AgentRenderBPLibrary.enqueue_capture_and_copy(mv_comp, slot):
                         raise RuntimeError(f"batch_multiview enqueue_capture_and_copy failed on view {i}")
                     if i > 0:
                         scr = METAL_ACC.get_scratch_rgba8(tile_w, tile_h)
@@ -1689,10 +1702,10 @@ def handle_request(req: dict) -> dict:
                             raise RuntimeError(f"batch_multiview resolve_readback_to_ptr failed on view {i - 1}")
                         _blit_tile(i - 1, scr)
                 elif HAS_CPP_ZEROCOPY:
-                    scr = _cpp_capture_to_rgba8(comp, tile_w, tile_h)
+                    scr = _cpp_capture_to_rgba8(mv_comp, tile_w, tile_h)
                     _blit_tile(i, scr)
                 else:
-                    comp.capture_scene()
+                    mv_comp.capture_scene()
                     tn = f"_ue_mv_{i}.png"
                     tp = os.path.join(SHM_DIR, tn)
                     unreal.RenderingLibrary.export_render_target(_get_world(), rt, SHM_DIR, tn)
@@ -1715,13 +1728,20 @@ def handle_request(req: dict) -> dict:
             STATE["cam_rot"] = orig_rot
             _sync_camera_transform()
 
-        METAL_ACC.save_png_rgba8(out_path, atlas_buf)
-        nbytes = _verify_output(out_path, atlas_w, atlas_h)
+        shm_name = None
+        shm_rev = None
+        if output_format in ("memory", "shm"):
+            shm_name, shm_rev = _publish_to_shm(atlas_buf)
+            nbytes = atlas_w * atlas_h * 4
+        else:
+            METAL_ACC.save_png_rgba8(out_path, atlas_buf)
+            nbytes = _verify_output(out_path, atlas_w, atlas_h)
         total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        return {
+        res = {
             "ok": True,
             "op": "batch_multiview",
             "show_flags_tier": tier,
+            "output_format": output_format,
             "views_rendered": n_views,
             "grid": f"{cols}x{rows}",
             "tile_res": f"{tile_w}x{tile_h}",
@@ -1732,6 +1752,138 @@ def handle_request(req: dict) -> dict:
             "ms_per_view": round(total_ms / max(1, n_views), 2),
             "views_per_sec": round(n_views / max(1e-6, total_ms / 1000.0), 1),
         }
+        if shm_name:
+            res["shm_name"] = shm_name
+            res["shm_rev"] = shm_rev
+        return res
+
+    if op == "focus_crop":
+        # #13 VLM Foveated Optical Macro Zoom on UE 5.9:
+        # Renders ONLY the target actor at 4K-equivalent optical density inside a compact sub-frustum!
+        target_name = req.get("obj")
+        virtual_w = int(req.get("virtual_w", 3840))
+        virtual_h = int(req.get("virtual_h", 2160))
+        pad = float(req.get("pad", 0.02))
+        output_format = str(req.get("output_format", "png")).strip().lower()
+        out_path = _safe_resolve_output_path(req.get("out", "ue_focus_crop.png"))
+        ta = _find_actor_by_name(target_name) if target_name else None
+        if ta is None:
+            return {"ok": False, "error": f"focus_crop actor not found: {target_name}"}
+        # Project tight actor bounds (no shadow cone needed for macro inspection)
+        orig, ext = ta.get_actor_bounds(False)
+        u0, v0, u1, v1 = 1.0, 1.0, 0.0, 0.0
+        found = False
+        for sx in (-1.0, 1.0):
+            for sy in (-1.0, 1.0):
+                for sz in (-1.0, 1.0):
+                    p = _world_point_to_uvz((orig.x + sx * ext.x, orig.y + sy * ext.y, orig.z + sz * ext.z), virtual_w, virtual_h)
+                    if p is not None:
+                        u0 = min(u0, p[0]); u1 = max(u1, p[0])
+                        v0 = min(v0, p[1]); v1 = max(v1, p[1])
+                        found = True
+        if not found:
+            return {"ok": False, "error": f"focus_crop actor '{target_name}' outside camera frustum"}
+        raw_box = (max(0.0, u0 - pad), max(0.0, v0 - pad), min(1.0, u1 + pad), min(1.0, v1 + pad))
+        q_roi, sw, sh = _quantize_roi(raw_box, virtual_w, virtual_h, bucket_px=64)
+        comp = _get_or_create_roi_capture(sw, sh, slot=0)
+        _set_show_flags_tier(comp, 1)
+        comp.use_custom_projection_matrix = True
+        comp.custom_projection_matrix = _make_ue_subfrustum_matrix(
+            STATE["fov_h_deg"], virtual_w, virtual_h, q_roi[0], q_roi[1], q_roi[2], q_roi[3]
+        )
+        buf = _cpp_capture_to_rgba8(comp, sw, sh)
+        shm_name, shm_rev = None, None
+        if output_format in ("memory", "shm"):
+            shm_name, shm_rev = _publish_to_shm(buf)
+            nbytes = sw * sh * 4
+        else:
+            METAL_ACC.save_png_rgba8(out_path, buf)
+            nbytes = _verify_output(out_path, sw, sh)
+        res = {
+            "ok": True, "op": "focus_crop", "backend": "unreal_engine_5.9",
+            "obj": target_name, "virtual_res": f"{virtual_w}x{virtual_h}",
+            "crop_res": f"{sw}x{sh}", "area_fraction": round((q_roi[2] - q_roi[0]) * (q_roi[3] - q_roi[1]), 4),
+            "roi": q_roi, "output_format": output_format, "path": out_path,
+            "bytes": nbytes, "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+        if shm_name:
+            res["shm_name"] = shm_name
+            res["shm_rev"] = shm_rev
+        return res
+
+    if op == "batch_variants":
+        # #14 Speculative Best-of-N Candidate Exploration on UE 5.9 -> Single VLM Contact Sheet Atlas!
+        variants = req.get("variants") or []
+        if not variants:
+            return {"ok": False, "error": "batch_variants requires non-empty 'variants' list."}
+        w = int(req.get("w", 960))
+        h = int(req.get("h", 540))
+        cols = max(1, min(int(req.get("cols", 3)), len(variants)))
+        rows = int(math.ceil(len(variants) / float(cols)))
+        out_path = _safe_resolve_output_path(req.get("out", "ue_batch_variants_atlas.png"))
+        output_format = str(req.get("output_format", "png")).strip().lower()
+
+        # Ensure shared static base frame is cached once
+        valid, _ = _validate_still_cache(w, h, "strict")
+        if not valid:
+            _capture_full_frame(w, h, os.path.join(SHM_DIR, "_ue_bv_base.png"), quality_mode="strict", output_format="shm")
+        base_snap = STATE["still_cache"]["rgba8"].copy()
+
+        atlas_w = cols * w
+        atlas_h = rows * h
+        atlas_buf = _RawRGBA8Buffer((ctypes.c_uint8 * (atlas_w * atlas_h * 4))(), atlas_w, atlas_h)
+        atlas_mv = memoryview(atlas_buf.buf).cast("B")
+        variant_meta = []
+
+        for idx, var in enumerate(variants):
+            obj_name = var.get("obj")
+            ta = _find_actor_by_name(obj_name) if obj_name else None
+            if ta is None:
+                continue
+            orig_loc = ta.get_actor_location()
+            try:
+                handle_request({
+                    "op": "move", "obj": obj_name,
+                    "dx": float(var.get("dx", 0.0)), "dy": float(var.get("dy", 0.0)), "dz": float(var.get("dz", 0.0)),
+                })
+                STATE["still_cache"]["rgba8"] = base_snap.copy()
+                rv = handle_request({
+                    "op": "render", "mode": "cycles_roi", "quality_mode": "strict",
+                    "output_format": "shm", "w": w, "h": h, "out": f"_ue_bv_{idx}.png",
+                })
+                assert rv.get("ok"), rv
+                cur_mv = memoryview(STATE["still_cache"]["rgba8"].buf).cast("B")
+                r = idx // cols
+                c = idx % cols
+                row_b = w * 4
+                for y in range(h):
+                    dst_off = ((r * h + y) * atlas_w + c * w) * 4
+                    src_off = y * row_b
+                    atlas_mv[dst_off : dst_off + row_b] = cur_mv[src_off : src_off + row_b]
+                variant_meta.append({"index": idx + 1, "label": var.get("label", f"V{idx+1}"), "ms": rv.get("ms")})
+            finally:
+                ta.set_actor_location(orig_loc, False, False)
+                STATE["still_cache"]["rgba8"] = base_snap.copy()
+                STATE["dirty_objects"].clear()
+                STATE["dirty_pre_rois"].clear()
+
+        shm_name, shm_rev = None, None
+        if output_format in ("memory", "shm"):
+            shm_name, shm_rev = _publish_to_shm(atlas_buf)
+            nbytes = atlas_w * atlas_h * 4
+        else:
+            METAL_ACC.save_png_rgba8(out_path, atlas_buf)
+            nbytes = _verify_output(out_path, atlas_w, atlas_h)
+        res = {
+            "ok": True, "op": "batch_variants", "backend": "unreal_engine_5.9",
+            "num_variants": len(variant_meta), "atlas_res": f"{atlas_w}x{atlas_h}",
+            "variants": variant_meta, "output_format": output_format,
+            "path": out_path, "bytes": nbytes, "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+        if shm_name:
+            res["shm_name"] = shm_name
+            res["shm_rev"] = shm_rev
+        return res
 
     if op == "load_scene":
         map_path = req.get("path") or req.get("map")
@@ -1741,6 +1893,7 @@ def handle_request(req: dict) -> dict:
         STATE["cap_actor"] = None
         STATE["initialized"] = False
         STATE["rt_pool"].clear()
+        STATE["roi_cap_pool"].clear()
         STATE["still_cache"]["rgba8"] = None
         STATE["dirty_objects"].clear()
         STATE["dirty_pre_rois"].clear()

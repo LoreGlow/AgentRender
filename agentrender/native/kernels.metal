@@ -445,9 +445,78 @@ kernel void metal_rt_direct_preview(
     float emit_str = inst.rough_emit_alpha.y;
     float mat_alpha = clamp(inst.rough_emit_alpha.z, 0.0f, 1.0f);
 
-    // Hardware Ray-Traced 2-Ray Ambient Occlusion for crisp contact shadows
+    // Hardware Ray-Traced Multi-Bounce Indirect GI + Glossy Reflection (flags & 4u) OR 2-Ray AO (flags & 2u)
     float ao = 1.0f;
-    if ((p.flags & 2u) != 0u) {
+    float3 indirect_gi = float3(0.0f);
+    float3 glossy_refl = float3(0.0f);
+    if ((p.flags & 4u) != 0u) {
+        // True 2-Bounce Cosine-Weighted Hardware Ray-Traced Indirect Diffuse GI + GGX Specular Reflection
+        intersector<triangle_data, instancing> gi_inter;
+        gi_inter.assume_geometry_type(geometry_type::triangle);
+        float3 gi_acc = float3(0.0f);
+        uint unoccluded = 0u;
+        const uint kGISamples = 2u;
+        for (uint k = 0; k < kGISamples; ++k) {
+            float3 gi_dir = sample_cosine_hemisphere(N, rand01(seed), rand01(seed));
+            ray gi_ray;
+            gi_ray.origin = P + N * 0.003f;
+            gi_ray.direction = gi_dir;
+            gi_ray.min_distance = 0.002f;
+            gi_ray.max_distance = p.cam_up.w;
+            auto gh = gi_inter.intersect(gi_ray, tlas);
+            if (gh.type == intersection_type::none) {
+                unoccluded += 1u;
+                float t_s = clamp(0.5f * (gi_dir.z + 1.0f), 0.0f, 1.0f);
+                gi_acc += mix(p.sky_horizon.rgb, p.sky_zenith.rgb, pow(t_s, 0.75f)) * p.sky_zenith.w;
+            } else {
+                RTInstanceData b_inst = instances[gh.instance_id];
+                float3 b_col = b_inst.base_metallic.rgb;
+                float b_emit = b_inst.rough_emit_alpha.y;
+                float3 b_rad = b_col * b_emit;
+                // Evaluate primary light bounce at hit point (2nd bounce color bleeding!)
+                if (p.num_lights > 0u) {
+                    RTLight L0 = p.lights[0];
+                    float3 bP = gi_ray.origin + gi_ray.direction * gh.distance;
+                    float3 bL = (L0.pos_type.w > 0.5f) ? normalize(L0.pos_type.xyz) : normalize(L0.pos_type.xyz - bP);
+                    RTTriangleNormals btn = tri_normals[b_inst.mesh_tri_offset + gh.primitive_id];
+                    float2 bb = gh.triangle_barycentric_coord;
+                    float3 bln = normalize((1.0f - bb.x - bb.y) * btn.n0.xyz + bb.x * btn.n1.xyz + bb.y * btn.n2.xyz);
+                    float3 bN = normalize(float3(
+                        dot(b_inst.norm_row0.xyz, bln),
+                        dot(b_inst.norm_row1.xyz, bln),
+                        dot(b_inst.norm_row2.xyz, bln)
+                    ));
+                    if (dot(bN, -gi_dir) < 0.0f) bN = -bN;
+                    float bndotl = max(dot(bN, bL), 0.0f);
+                    b_rad += b_col * L0.color_rad.rgb * 0.28f * bndotl;
+                }
+                gi_acc += b_rad;
+            }
+        }
+        indirect_gi = (gi_acc / float(kGISamples)) * base_col * (1.0f - metallic);
+        ao = 0.25f + 0.75f * (float(unoccluded) / float(kGISamples));
+
+        // Hardware Ray-Traced Specular / Mirror Reflection for metallic or glossy surfaces
+        if (metallic > 0.25f || roughness < 0.35f) {
+            float3 R = reflect(-V, N);
+            ray r_ray;
+            r_ray.origin = P + N * 0.003f;
+            r_ray.direction = normalize(R);
+            r_ray.min_distance = 0.002f;
+            r_ray.max_distance = p.cam_up.w;
+            auto rh = gi_inter.intersect(r_ray, tlas);
+            float3 r_col;
+            if (rh.type == intersection_type::none) {
+                float t_s = clamp(0.5f * (r_ray.direction.z + 1.0f), 0.0f, 1.0f);
+                r_col = mix(p.sky_horizon.rgb, p.sky_zenith.rgb, pow(t_s, 0.75f)) * p.sky_zenith.w;
+            } else {
+                RTInstanceData r_inst = instances[rh.instance_id];
+                r_col = r_inst.base_metallic.rgb * (0.45f + r_inst.rough_emit_alpha.y);
+            }
+            float3 F_refl = mix(float3(0.04f), base_col, metallic);
+            glossy_refl = r_col * F_refl * (1.0f - roughness * 0.7f);
+        }
+    } else if ((p.flags & 2u) != 0u) {
         intersector<triangle_data, instancing> occ_inter;
         occ_inter.assume_geometry_type(geometry_type::triangle);
         occ_inter.accept_any_intersection(true);
@@ -469,7 +538,9 @@ kernel void metal_rt_direct_preview(
     float3 amb_sky = mix(p.sky_horizon.rgb, p.sky_zenith.rgb, clamp(0.5f * N.z + 0.5f, 0.0f, 1.0f));
     float3 F0 = mix(float3(0.04f), base_col, metallic);
     float3 diffuse_albedo = base_col * (1.0f - metallic);
-    float3 Lo = (diffuse_albedo * amb_sky * 0.55f + F0 * amb_sky * 0.25f) * ao + base_col * emit_str;
+    float3 Lo = ((p.flags & 4u) != 0u)
+        ? (indirect_gi * 0.75f + glossy_refl + base_col * emit_str)
+        : ((diffuse_albedo * amb_sky * 0.55f + F0 * amb_sky * 0.25f) * ao + base_col * emit_str);
 
     intersector<triangle_data, instancing> sh_inter;
     sh_inter.assume_geometry_type(geometry_type::triangle);

@@ -8,6 +8,12 @@
 #include "RHIGPUReadback.h"
 #include "RenderingThread.h"
 #include "Async/ParallelFor.h"
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define AR_HAS_ARM64_NEON 1
+#else
+#define AR_HAS_ARM64_NEON 0
+#endif
 
 namespace
 {
@@ -26,6 +32,32 @@ namespace
         }
     }
 
+    FORCEINLINE void SwizzleRowBGRA8ToRGBA8(const uint8* RowSrc, uint8* RowDst, int32 Width, bool bForceOpaqueAlpha)
+    {
+        int32 X = 0;
+#if AR_HAS_ARM64_NEON
+        const uint8x16_t OpaqueA = vdupq_n_u8(255);
+        for (; X + 16 <= Width; X += 16)
+        {
+            uint8x16x4_t BGRA = vld4q_u8(RowSrc + X * 4);
+            uint8x16x4_t RGBA;
+            RGBA.val[0] = BGRA.val[2]; // R
+            RGBA.val[1] = BGRA.val[1]; // G
+            RGBA.val[2] = BGRA.val[0]; // B
+            RGBA.val[3] = bForceOpaqueAlpha ? OpaqueA : BGRA.val[3]; // A
+            vst4q_u8(RowDst + X * 4, RGBA);
+        }
+#endif
+        for (; X < Width; ++X)
+        {
+            const uint8* P = RowSrc + X * 4;
+            RowDst[X * 4 + 0] = P[2];
+            RowDst[X * 4 + 1] = P[1];
+            RowDst[X * 4 + 2] = P[0];
+            RowDst[X * 4 + 3] = bForceOpaqueAlpha ? 255 : P[3];
+        }
+    }
+
     void SwizzleBGRA8ToRGBA8(
         const uint8* SrcBytes,
         int32 RowPitchPixels,
@@ -35,38 +67,31 @@ namespace
         bool bForceOpaqueAlpha
     )
     {
-        const FColor* SrcColors = reinterpret_cast<const FColor*>(SrcBytes);
+        const size_t SrcStrideBytes = static_cast<size_t>(RowPitchPixels) * 4;
+        const size_t DstStrideBytes = static_cast<size_t>(Width) * 4;
         const int32 NumPixels = Width * Height;
-        if (NumPixels >= 262144)
+        if (NumPixels >= 131072)
         {
-            ParallelFor(Height, [DstRGBA8, SrcColors, RowPitchPixels, Width, bForceOpaqueAlpha](int32 Row)
+            ParallelFor(Height, [DstRGBA8, SrcBytes, SrcStrideBytes, DstStrideBytes, Width, bForceOpaqueAlpha](int32 Row)
             {
-                const FColor* RowSrc = SrcColors + static_cast<size_t>(Row) * RowPitchPixels;
-                uint8* RowDst = DstRGBA8 + static_cast<size_t>(Row) * Width * 4;
-                for (int32 X = 0; X < Width; ++X)
-                {
-                    const FColor C = RowSrc[X];
-                    RowDst[X * 4 + 0] = C.R;
-                    RowDst[X * 4 + 1] = C.G;
-                    RowDst[X * 4 + 2] = C.B;
-                    RowDst[X * 4 + 3] = bForceOpaqueAlpha ? 255 : C.A;
-                }
+                SwizzleRowBGRA8ToRGBA8(
+                    SrcBytes + static_cast<size_t>(Row) * SrcStrideBytes,
+                    DstRGBA8 + static_cast<size_t>(Row) * DstStrideBytes,
+                    Width,
+                    bForceOpaqueAlpha
+                );
             });
         }
         else
         {
             for (int32 Row = 0; Row < Height; ++Row)
             {
-                const FColor* RowSrc = SrcColors + static_cast<size_t>(Row) * RowPitchPixels;
-                uint8* RowDst = DstRGBA8 + static_cast<size_t>(Row) * Width * 4;
-                for (int32 X = 0; X < Width; ++X)
-                {
-                    const FColor C = RowSrc[X];
-                    RowDst[X * 4 + 0] = C.R;
-                    RowDst[X * 4 + 1] = C.G;
-                    RowDst[X * 4 + 2] = C.B;
-                    RowDst[X * 4 + 3] = bForceOpaqueAlpha ? 255 : C.A;
-                }
+                SwizzleRowBGRA8ToRGBA8(
+                    SrcBytes + static_cast<size_t>(Row) * SrcStrideBytes,
+                    DstRGBA8 + static_cast<size_t>(Row) * DstStrideBytes,
+                    Width,
+                    bForceOpaqueAlpha
+                );
             }
         }
     }

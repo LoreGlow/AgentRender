@@ -1,0 +1,46 @@
+{
+  "S2_Indoor_CornellGlass": {
+    "m0_64spp_ms": 11724.39,
+    "adaptive_full_ms": 3972.57,
+    "speedup": 2.95,
+    "pass1_ms": 3846.13,
+    "pass2_ms": 14.66,
+    "tiles": 0,
+    "refined_area": 0.0,
+    "psnr_db": 52.71,
+    "ssim": 0.9985
+  },
+  "S4_Hero_CloseUp": {
+    "m0_64spp_ms": 9089.53,
+    "adaptive_full_ms": 8593.88,
+    "speedup": 1.06,
+    "pass1_ms": 2845.63,
+    "pass2_ms": 5611.37,
+    "tiles": 3,
+    "refined_area": 0.3642,
+    "psnr_db": 52.36,
+    "ssim": 0.9972
+  },
+  "S5_Mega_CathedralForest": {
+    "m0_64spp_ms": 19652.4,
+    "adaptive_full_ms": 11202.32,
+    "speedup": 1.75,
+    "pass1_ms": 5825.18,
+    "pass2_ms": 5184.21,
+    "tiles": 3,
+    "refined_area": 0.0672,
+    "psnr_db": 34.68,
+    "ssim": 0.9614
+  },
+  "S6_Audit_StressLab": {
+    "m0_64spp_ms": 22627.43,
+    "adaptive_full_ms": 11229.14,
+    "speedup": 2.02,
+    "pass1_ms": 6007.77,
+    "pass2_ms": 5042.18,
+    "tiles": 3,
+    "refined_area": 0.0785,
+    "psnr_db": 35.12,
+    "ssim": 0.9924
+  }
+}

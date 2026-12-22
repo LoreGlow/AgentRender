@@ -1,0 +1,118 @@
+{
+  "version": "6.0.0",
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "blender_v6": {
+    "relight_instant": {
+      "m0_persist_ms": 3290.43,
+      "basis_capture_ms": 3710.57,
+      "light_groups": [
+        "Sun_SharpShadow",
+        "Area_CoolFill",
+        "World"
+      ],
+      "relight_png_ms": 38.3,
+      "relight_shm_ms": 32.23,
+      "speedup_png_vs_persist": 85.9,
+      "speedup_shm_vs_persist": 102.1
+    },
+    "postprocess_instant": {
+      "m0_persist_ms": 3290.43,
+      "post_png_ms": 55.98,
+      "post_shm_ms": 42.74,
+      "speedup_png_vs_persist": 58.8,
+      "speedup_shm_vs_persist": 77.0
+    },
+    "render_multimodal": {
+      "ms": 3503.49,
+      "tensors": {
+        "rgb": {
+          "shape": [
+            540,
+            960,
+            4
+          ],
+          "dtype": "uint8"
+        },
+        "depth_m": {
+          "shape": [
+            540,
+            960
+          ],
+          "dtype": "float32"
+        },
+        "normal": {
+          "shape": [
+            540,
+            960,
+            3
+          ],
+          "dtype": "float32"
+        },
+        "mask_id": {
+          "shape": [
+            540,
+            960
+          ],
+          "dtype": "int32"
+        }
+      },
+      "unique_instance_ids": 14,
+      "depth_min_m": 4.157,
+      "depth_max_m": 17.037,
+      "shm_total_bytes": 12441600
+    },
+    "focus_crop_4k": {
+      "m0_full_4k_ms": 43400.78,
+      "focus_crop_ms": 7465.46,
+      "speedup_vs_full_4k": 5.81,
+      "crop_res": "1280x1024",
+      "area_fraction": 0.158
+    },
+    "batch_variants_6": {
+      "naive_6x_persist_ms": 15965.82,
+      "batch_variants_ms": 7643.83,
+      "speedup_vs_6x_persist": 2.09,
+      "atlas_res": "2896x1092"
+    },
+    "moving_camera_reproj_5f": {
+      "m0_persist_ms": 4833.4,
+      "reproj_ms": 6310.56,
+      "speedup_vs_persist": 0.77,
+      "interp_mean_psnr_db": 40.02,
+      "interp_mean_ssim": 0.9858,
+      "reproj_stats": [
+        {
+          "frame": 2,
+          "hole_frac": 0.1299
+        },
+        {
+          "frame": 3,
+          "hole_frac": 0.1314
+        },
+        {
+          "frame": 4,
+          "hole_frac": 0.1311
+        }
+      ]
+    }
+  },
+  "ue5_v6": {
+    "ue5_focus_crop_4k_hwrt": {
+      "m0_full_4k_ms": 631.79,
+      "focus_crop_png_ms": 29.14,
+      "focus_crop_shm_ms": 24.69,
+      "speedup_png_vs_4k": 21.68,
+      "speedup_shm_vs_4k": 25.59,
+      "crop_res": "576x896",
+      "area_fraction": 0.0622
+    },
+    "ue5_batch_variants_6_hwrt": {
+      "naive_6x_persist_ms": 392.58,
+      "batch_png_ms": 202.69,
+      "batch_shm_ms": 189.56,
+      "speedup_png_vs_6x": 1.94,
+      "speedup_shm_vs_6x": 2.07,
+      "atlas_res": "2880x1080"
+    }
+  }
+}

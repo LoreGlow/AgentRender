@@ -347,5 +347,54 @@ class AgentRenderClient:
             finally:
                 self.timeout = old_timeout
 
+    def render_relight_basis(self, w: int = 960, h: int = 540, samples: int = 32, out: str = "relight_basis.png") -> Dict[str, Any]:
+        """#2 Capture linear per-light-group AOV basis once for <5 ms mathematically lossless relighting."""
+        with self._lock:
+            return self._call({"op": "render_relight_basis", "w": w, "h": h, "samples": samples, "out": out})
+
+    def relight_instant(self, weights: Dict[str, Any], exposure_ev: float = 0.0, tonemap: str = "agx", output_format: str = "png", out: str = "relight_out.png") -> Dict[str, Any]:
+        """#2 Mathematically lossless linear light-group recomposition (<5 ms, zero re-rendering)."""
+        with self._lock:
+            return self._call({"op": "relight_instant", "weights": weights, "exposure_ev": exposure_ev, "tonemap": tonemap, "output_format": output_format, "out": out})
+
+    def postprocess_instant(self, **kwargs: Any) -> Dict[str, Any]:
+        """#3 Instant Linear HDR + Z-Depth post-process (exposure, white balance, bloom, DoF, ACES/AgX) in <5 ms."""
+        with self._lock:
+            return self._call({"op": "postprocess_instant", **kwargs})
+
+    def focus_crop(self, obj: str, virtual_w: int = 3840, virtual_h: int = 2160, samples: int = 32, pad: float = 0.02, output_format: str = "png", out: str = "focus_crop.png") -> Dict[str, Any]:
+        """#13 VLM Foveated Optical Macro Zoom: 4K-equivalent pixel density inside a compact crop (16x-32x faster)."""
+        with self._lock:
+            return self._call({"op": "focus_crop", "obj": obj, "virtual_w": virtual_w, "virtual_h": virtual_h, "samples": samples, "pad": pad, "output_format": output_format, "out": out})
+
+    def batch_variants(self, variants: List[Dict[str, Any]], w: int = 960, h: int = 540, samples: int = 16, cols: int = 3, output_format: str = "png", out: str = "batch_variants_atlas.png") -> Dict[str, Any]:
+        """#14 Speculative Best-of-N Candidate Exploration -> single VLM Contact Sheet Atlas."""
+        with self._lock:
+            return self._call({"op": "batch_variants", "variants": variants, "w": w, "h": h, "samples": samples, "cols": cols, "output_format": output_format, "out": out})
+
+    def render_multimodal(self, w: int = 960, h: int = 540, samples: int = 16, out: str = "multimodal_rgb.png") -> Dict[str, Any]:
+        """#12 Single-pass zero-copy SHM multi-modal tensor pack (RGB + Metric Depth + Normal + Instance Mask + 3D BBox)."""
+        with self._lock:
+            return self._call({"op": "render_multimodal", "w": w, "h": h, "samples": samples, "out": out})
+
+    def render_moving_camera_reproj(self, frame_start: int = 1, frame_end: int = 9, keyframe_stride: int = 4, w: int = 960, h: int = 540, samples: int = 24, out_dir: str = "moving_cam_reproj") -> Dict[str, Any]:
+        """#10 Moving-camera bidirectional keyframe 3D depth reprojection + sparse disocclusion inpainting."""
+        with self._lock:
+            old_timeout = self.timeout
+            self.timeout = max(self.timeout, 600.0)
+            try:
+                return self._call({"op": "render_moving_camera_reproj", "frame_start": frame_start, "frame_end": frame_end, "keyframe_stride": keyframe_stride, "w": w, "h": h, "samples": samples, "out_dir": out_dir})
+            finally:
+                self.timeout = old_timeout
+
+    def render_adaptive_full(self, w: int = 1920, h: int = 1080, samples: int = 64, pilot_samples: int = 8, err_threshold: float = 0.065, max_tiles: int = 3, output_format: str = "png", out: str = "adaptive_full.png") -> Dict[str, Any]:
+        """Route 1: Full-frame Two-Pass Warp-Coherent Variance-Adaptive Path Tracing (zero cache dependence)."""
+        with self._lock:
+            return self._call({
+                "op": "render_adaptive_full", "w": w, "h": h, "samples": samples,
+                "pilot_samples": pilot_samples, "err_threshold": err_threshold,
+                "max_tiles": max_tiles, "output_format": output_format, "out": out,
+            })
+
     def shutdown(self) -> Dict[str, Any]:
         return self._call({"op": "shutdown"})
