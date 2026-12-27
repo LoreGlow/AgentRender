@@ -78,11 +78,12 @@ def main():
     p = argparse.ArgumentParser(prog="agentrender", description="Universal AI-Native Multi-Tier & Metal GPU 3D Rendering Engine")
     sub = p.add_subparsers(dest="command", required=True)
 
+    from .platform_utils import resolve_blender_bin, resolve_ue_bin
     ps = sub.add_parser("serve", help="Start persistent headless GPU daemon on any 3D scene (.blend/.uproject/.glb/.usd/.fbx/.obj/...)")
     ps.add_argument("--scene", help="Path to 3D scene/project (.blend, .uproject, .glb, .gltf, .usd, .usdz, .fbx, .obj, .ply, .stl)")
     ps.add_argument("--blend", help="Alias for --scene (.blend)")
-    ps.add_argument("--blender", default="/Applications/Blender.app/Contents/MacOS/Blender", help="Blender executable")
-    ps.add_argument("--ue-editor", default="/Users/Shared/Epic Games/UE_5.9/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor", help="UnrealEditor executable")
+    ps.add_argument("--blender", default=resolve_blender_bin(), help="Blender executable")
+    ps.add_argument("--ue-editor", default=resolve_ue_bin(), help="UnrealEditor executable")
     ps.add_argument("--ue-map", default=None, help="UE5 map asset path (e.g. /Game/RelicShrine/RelicShrineMap)")
     ps.add_argument("--host", default="127.0.0.1")
     ps.add_argument("--port", type=int, default=9912)
@@ -113,7 +114,7 @@ def main():
 
     pu = sub.add_parser("ue-profile", help="Generate AI-optimized Draft/Final Unreal Engine 5.8/5.9 INI profile")
     pu.add_argument("--uproject", required=True, help="Path to .uproject file")
-    pu.add_argument("--editor", default="/Users/Shared/Epic Games/UE_5.9/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor")
+    pu.add_argument("--editor", default=resolve_ue_bin())
     pu.add_argument("--profile", choices=["draft", "final"], default="draft")
     pu.add_argument("--mcp-port", type=int, default=8000)
     pu.set_defaults(func=cmd_ue_profile)

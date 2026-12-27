@@ -34,13 +34,23 @@ benchmark_suite/v5_ue5_audited_results/_sbs_video_frames/
 blind_eval_zero_context/out_*/
 blind_eval_zero_context/outputs_*/
 
-# Large >100 MB Photogrammetry .blend Assets (host via GitHub Releases / Git LFS)
+# Large >100 MB Photogrammetry .blend Assets & AAA Benchmark Caches
 benchmark_suite/scenes/S1_Outdoor_Foliage.blend
 benchmark_suite/scenes/S5_Mega_CathedralForest.blend
+benchmark_suite/aaa_scenes/
+benchmark_suite/aaa_benchmark_results/
+benchmark_suite/tier3_benchmark_results/*.png
+benchmark_suite/v5_ue5_audited_results/v54_vid_*/
+benchmark_suite/v6_ai_native_results/*.png
+benchmark_suite/v6_ai_native_results/bl_mcam_reproj/
+benchmark_suite/v6_ai_native_results/route1_adaptive_full/
 
 # Allow tracked showcase media & visual identity assets
 !assets/*.png
+!assets/*.svg
 !assets/*.webp
+!benchmark_suite/tier3_benchmark_results/TIER3_BENCHMARK_REPORT.md
+!benchmark_suite/tier3_benchmark_results/tier3_benchmark_summary.json
 !comparison_gallery/*.png
 !comparison_gallery/promo_demo.mp4
 !comparison_gallery/v5_UE5_Photoreal_SideBySide_1080p.mp4

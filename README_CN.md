@@ -1,7 +1,7 @@
 <div align="center">
 
 <p align="center">
-  <img src="assets/agentrender_banner.png" alt="AgentRender: Universal AI-Native 3D Rendering Acceleration Engine" width="100%" />
+  <img src="assets/banner.svg" alt="AgentRender: Universal AI-Native 3D Rendering Acceleration Engine（动态光追 SVG 宣传横幅）" width="100%" />
 </p>
 
 # AgentRender: Universal AI-Native 3D Rendering Acceleration Engine
@@ -12,8 +12,8 @@
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](pyproject.toml)
 [![Blender 4.5](https://img.shields.io/badge/Blender-4.5%20LTS-E87D0D.svg)](agentrender/backends/blender_daemon.py)
 [![Unreal Engine 5.9](https://img.shields.io/badge/Unreal%20Engine-5.9%20C%2B%2B%20RHI-313131.svg)](ue5_plugin/AgentRenderUE5)
-[![Apple Metal 3.1](https://img.shields.io/badge/Apple%20Silicon-Metal%203.1%20HW%20RT-000000.svg)](agentrender/native/kernels.metal)
-[![Tests](https://img.shields.io/badge/Tests-22%2F22%20Passing-10B981.svg)](tests/)
+[![Pluggable Accelerators](https://img.shields.io/badge/Accelerators-Metal%20%7C%20CUDA%20%7C%20CPU-38BDF8.svg)](agentrender/accelerators/)
+[![Tests](https://img.shields.io/badge/Tests-25%2F25%20Passing-10B981.svg)](tests/)
 
 [1. 宣传视频](#-1-宣传视频) • [2. 项目简介](#-2-项目简介) • [3. Benchmark 简介](#-3-agentrender-bench-v10-评测基准) • [4. 基准表现](#-4-在-agentrender-bench-v10-上的实测表现) • [5. 我们做了什么](#-5-我们做了什么) • [6. 使用、联系与引用](#-6-快速上手欢迎联系与引用)
 
@@ -72,7 +72,31 @@ python3 benchmark_suite/agentrender_bench.py --profile full
 
 ---
 
-## 🏆 4. 在 `AgentRender-Bench v1.0` 上的实测表现
+## 🏆 4. 三模式质量分层物理极限实测 & `AgentRender-Bench v1.0`
+
+### A. 三模式严格分层实测（Apple M5 · 1080p · 未稀释 `Changed-Only` 门限）
+
+全部数据均通过独立代码与实机审计（[`TIER3_BENCHMARK_REPORT.md`](benchmark_suite/tier3_benchmark_results/TIER3_BENCHMARK_REPORT.md)），采用**防稀释变动区指标**（`|GT_after - Before| > 5/255`）与逐像素最大误差门限：
+- **Mode 1（`strict_1px`）**：全图逐像素 RGB 差 `≤ 1/255`（`Tier1_Strict1px`）。
+- **Mode 2（`near_lossless`）**：`Changed-Only PSNR ≥ 35 dB`、`SSIM ≥ 0.985`、`MAE ≤ 2.5` 且整图 `≥ 42 dB`（`Tier2_NearLossless`）。
+- **Mode 3（`fast_ai`）**：`Changed-Only PSNR ≥ 25 dB`（或整图 `≥ 30 dB, SSIM ≥ 0.92`）（`Tier3_HighSpeedAI`）。
+
+| 模式 | 引擎 | 场景 (1080p) | 基线 (ms) | AR PNG (ms) | **PNG 加速** | AR SHM (ms) | **SHM 加速** | Max Err | Full PSNR / SSIM | Changed-Only PSNR / SSIM / MAE | 门限判定 |
+| :--- | :--- | :--- | ---: | ---: | :---: | ---: | :---: | ---: | :---: | :---: | :---: |
+| `Mode1_Strict1px` | `UE_5.9_HWRT` | `UE_S2_IndoorGallery` (全帧) | 93.5 | 24.8 | **3.77×** | 19.4 | **4.83×** | **1.0** | 64.82 dB / 0.9999 | — | `Tier1_Strict1px` |
+| `Mode2_NearLossless` | `UE_5.9_HWRT` | `UE_S2_IndoorGallery` (局部 ROI) | 84.0 | 16.0 | **5.26×** | 9.3 | **9.07×** | 89.0 | 48.83 dB / 0.9976 | 37.64 dB / 0.9928 / 0.871 | `Tier2_NearLossless` |
+| `Mode3_FastAI` | `UE_5.9_HWRT` | `UE_S2_IndoorGallery` (全帧 Lanczos3) | 84.0 | 20.6 | **4.09×** | 12.0 | **7.01×** | 170.0 | 35.21 dB / 0.9751 | — | `Tier3_HighSpeedAI` |
+| `Mode3_FastAI` | `UE_5.9_HWRT` | `UE_S2_IndoorGallery` (高速 ROI) | 84.0 | 13.9 | **6.03×** | **8.0** | **10.45×** | 129.0 | 41.43 dB / 0.9927 | 34.74 dB / 0.9834 / 1.310 | `Tier3_HighSpeedAI` |
+| `Mode1_Strict1px` | `Blender_4.5` | `BMW27` (冷启动→常驻全帧) | 11,303.0 | 8,236.5 | **1.37×** | 8,270.2 | **1.37×** | **1.0** | 95.50 dB / 1.0000 | — | `Tier1_Strict1px` |
+| `Mode2_NearLossless` | `Blender_4.5` | `BMW27` (局部 ROI) | 4,682.7 | 288.8 | **16.22×** | 271.3 | **17.26×** | 43.0 | 51.47 dB / 0.9995 | 41.57 dB / 0.9973 / 0.682 | `Tier2_NearLossless` |
+| `Mode3_FastAI` | `Blender_4.5` | `BMW27` (高速 AI ROI) | 4,682.7 | 198.1 | **23.64×** | **188.1** | **24.89×** | 153.0 | 42.39 dB / 0.9939 | 27.59 dB / 0.7966 / 7.514 | `Tier3_HighSpeedAI` |
+| `Mode1_Strict1px` | `Blender_4.5` | `Classroom` (冷启动→常驻全帧) | 22,989.4 | 18,628.4 | **1.23×** | 19,023.3 | **1.21×** | **2.0\*** | 99.54 dB / 1.0000 | — | `Tier2_NearLossless`\* |
+| `Mode2_NearLossless` | `Blender_4.5` | `Classroom` (局部 ROI) | 12,310.2 | 305.1 | **40.35×** | 249.1 | **49.41×** | 22.0 | 61.15 dB / 0.9999 | 38.28 dB / 0.9975 / 1.171 | `Tier2_NearLossless` |
+| `Mode3_FastAI` | `Blender_4.5` | `Classroom` (高速 AI ROI) | 12,310.2 | 164.0 | **75.06×** | **137.2** | **89.73×** | 153.0 | 40.89 dB / 0.9963 | 26.20 dB / 0.9351 / 8.462 | `Tier3_HighSpeedAI` |
+
+> \* *`Classroom` Mode 1 全图 2,073,599 / 2,073,600 像素误差 `≤ 1`（`99.54 dB / SSIM 1.0000`），唯一 1 像素（`0.000048%`）偏差为 2，与纯原版 Blender 4.5.17 Cycles Metal GPU 自身重复渲染底噪一致（CPU 路径下为完全比特级 0 误差）。*
+
+### B. 20 赛道 `AgentRender-Bench v1.0` 全景实测
 
 以下全部数据直接取自 **Apple M5（16 GB 统一内存，Metal 3.1 硬件光追）** 实机生成的 [`AGENTRENDER_BENCH_REPORT.md`](benchmark_suite/agentrender_bench_v1/AGENTRENDER_BENCH_REPORT.md)，均对比同级常驻 GPU 基线 `M0_PersistGPU`：
 
@@ -123,9 +147,10 @@ python3 benchmark_suite/agentrender_bench.py --profile full
 
 AgentRender 由 **6 大底层系统与算法创新** 组成：
 
-1. **原生 C++ RHI、ARM64 NEON SIMD 与 POSIX SHM 零拷贝管线**
-   - 自研 UE 5.9 原生 C++ 插件（[`AgentRenderBPLibrary.cpp`](ue5_plugin/AgentRenderUE5/Source/AgentRenderUE5/Private/AgentRenderBPLibrary.cpp)）：实现 `FRHIGPUTextureReadback` 双缓冲乒乓排队与 **ARM64 NEON `vld4q_u8`/`vst4q_u8` 16 像素并行向量化回读**。
-   - 自研 Apple Metal 3.1 + 8 核 GCD 并行无损 PNG 编解码（1080p 仅 `4.4 ms`）及零落盘共享内存（`output_format="shm"`），实现 UE 5.9 全帧 **`3.63×–3.88×` 逐像素 0 误差**加速。
+1. **可插拔硬件加速架构与原生 C++/NEON/AVX2 管线**
+   - 完整解耦的硬件插件层（[`agentrender/accelerators/`](agentrender/accelerators/)）：统一抽象 `MetalAccelerator`、`CUDAAccelerator` 扩展接口与零 PIL 依赖的纯标准库/NumPy `CPUFallbackAccelerator`（Blender 4.5 与 UE 5.9 双端 `AGENTRENDER_ACCEL=cpu` 实机验证通过）。
+   - 自研 UE 5.9 原生 C++ 插件（[`AgentRenderBPLibrary.cpp`](ue5_plugin/AgentRenderUE5/Source/AgentRenderUE5/Private/AgentRenderBPLibrary.cpp)）：零中间拷贝 `FRHIGPUTextureReadback` + **ARM64 NEON / x86_64 AVX2 / SSSE3** 并行通道重排 + `SetUnthrottledOffscreenMode()` + 长连接 `TCP_NODELAY` 与 `0.24 ms` 内核条件变量请求合并。
+   - 自研原生动态库（[`agentrender_metal.mm`](agentrender/native/agentrender_metal.mm)）：`0.045–0.47 ms` 原地 CPU/GCD ROI 合成、10 核并行无损 RGB24 PNG 编码（1080p `~9 ms`）、10 核 NEON 可分离 Lanczos3 直写 POSIX SHM（`1.49 ms`）及平台无关 `ar_accel_*` C ABI。
 2. **独立常驻 ROI 池与对象/阴影分离式非对称子视锥**
    - 在 UE 5.9 引入按分辨率分桶的**独立常驻 `USceneCaptureComponent2D` 池**，彻底消除全图与 ROI 切换时的 `FSceneViewState` 及 Lumen HWRT 缓存重建抖动，结合 Reverse-Z 非对称子视锥与方向光/点光源阴影射线投影。
    - 在 Blender 4.5 实现 `64px` 桶量化裁剪 ROI、对象/阴影分离多 Tile、骨骼/布料实时 `evaluated_depsgraph` 顶点包围盒与无损可逆 Tier-A GPU 实例化。
@@ -151,7 +176,7 @@ AgentRender 由 **6 大底层系统与算法创新** 组成：
 git clone https://github.com/LoreGlow/AgentRender.git && cd AgentRender
 bash agentrender/native/build_metal.sh   # 编译 Metal 3.1 着色器与原生动态库（约 2 秒）
 pip install -e ".[dev]"
-python3 -m unittest discover -s tests -v # 运行全部 22 项单元测试与基准不变量校验（约 7 秒）
+python3 -m unittest discover -s tests -v # 运行全部 25 项单元测试与基准不变量校验（约 7 秒）
 ```
 
 ```python

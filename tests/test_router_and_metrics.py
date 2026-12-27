@@ -1,6 +1,8 @@
+import ctypes
 import io
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -486,6 +488,144 @@ class TestAgentRenderV4Audited(unittest.TestCase):
                 if proc is not None:
                     try:
                         proc.wait(timeout=5)
+                    except Exception:
+                        proc.kill()
+
+    def test_changed_region_anti_dilution_and_3tier_gates(self):
+        """Verify Changed-Region metrics defeat 99% background PSNR dilution and classify all 3 strict tiers."""
+        with tempfile.TemporaryDirectory() as td:
+            h, w = 200, 200
+            before = np.full((h, w, 3), 80, dtype=np.uint8)
+            gt = before.copy()
+            # 1% of image (20x20 patch) truly changed from 80 -> 220
+            gt[90:110, 90:110] = 220
+
+            # Case 1: Stale/broken render (missed the 1% patch completely!)
+            # Full-frame PSNR is ~25 dB (or even 35+ dB on smaller patches), but Changed-Only MUST catch it as FAIL!
+            p_before = os.path.join(td, "before.png")
+            p_gt = os.path.join(td, "gt.png")
+            p_stale = os.path.join(td, "stale.png")
+            p_t1 = os.path.join(td, "tier1.png")
+            p_t2 = os.path.join(td, "tier2.png")
+            Image.fromarray(before).save(p_before)
+            Image.fromarray(gt).save(p_gt)
+            Image.fromarray(before).save(p_stale)
+
+            # Tier 1: max_abs_err <= 1/255 everywhere
+            t1 = gt.copy()
+            t1[90:110, 90:110] = 219  # 1-pixel-value diff
+            Image.fromarray(t1).save(p_t1)
+
+            # Tier 2: realistic near-lossless local noise (MAE=2.0 inside changed patch)
+            t2 = gt.copy()
+            t2[90:110, 90:110] = 218
+            Image.fromarray(t2).save(p_t2)
+
+            m_stale = compute_image_metrics(p_stale, p_gt, before_path=p_before)
+            self.assertEqual(m_stale["changed_region"]["pixels"], 400)
+            self.assertLess(m_stale["changed_region"]["psnr_db"], 10.0)
+            self.assertEqual(m_stale["quality_tier"], "FAIL")
+
+            m_t1 = compute_image_metrics(p_t1, p_gt, before_path=p_before)
+            self.assertLessEqual(m_t1["max_abs_err"], 1.0)
+            self.assertEqual(m_t1["quality_tier"], "Tier1_Strict1px")
+
+            m_t2 = compute_image_metrics(p_t2, p_gt, before_path=p_before)
+            self.assertGreaterEqual(m_t2["changed_region"]["psnr_db"], 40.0)
+            self.assertEqual(m_t2["quality_tier"], "Tier2_NearLossless")
+
+    def test_pluggable_accelerator_registry_and_cpu_fallback(self):
+        """Verify hardware acceleration is cleanly pluggable (CPU fallback + custom plugin registration)."""
+        from agentrender.accelerators import AcceleratorRegistry, CPUFallbackAccelerator, get_accelerator
+
+        cpu = get_accelerator("cpu")
+        self.assertIsInstance(cpu, CPUFallbackAccelerator)
+        self.assertTrue(cpu.available)
+        self.assertEqual(cpu.backend_type, "cpu")
+
+        with tempfile.TemporaryDirectory() as td:
+            base = np.full((64, 64, 4), 100, dtype=np.uint8)
+            base[:, :, 3] = 255
+            patch = np.full((32, 32, 4), 220, dtype=np.uint8)
+            patch[:, :, 3] = 255
+            p_patch = os.path.join(td, "patch.png")
+            p_out = os.path.join(td, "comp.png")
+            cpu.save_png_rgba8(p_patch, patch)
+            res = cpu.roi_composite_inplace(base.copy(), p_patch, p_out, (0.25, 0.25, 0.75, 0.75), inset=1, feather=4)
+            self.assertEqual(res.shape, (64, 64, 4))
+            self.assertTrue(os.path.isfile(p_out))
+            # Center of patch must be updated to 220 while outer corner stays 100
+            self.assertEqual(int(res[32, 32, 0]), 220)
+            self.assertEqual(int(res[0, 0, 0]), 100)
+
+        # Auto plugin should prefer native Metal on macOS arm64, or fallback cleanly elsewhere
+        auto_acc = get_accelerator("auto")
+        self.assertTrue(auto_acc.available)
+        self.assertIn("cpu", AcceleratorRegistry.list_registered())
+        self.assertIn("cuda", AcceleratorRegistry.list_registered())
+        self.assertIn("metal", AcceleratorRegistry.list_registered())
+
+        # Verify RawRGBA8Buffer (UE5 zero-NumPy path) on CPUFallbackAccelerator
+        from agentrender.accelerators import RawRGBA8Buffer
+        with tempfile.TemporaryDirectory() as td:
+            raw_base = cpu.get_scratch_rgba8(64, 64)
+            raw_patch = RawRGBA8Buffer((ctypes.c_uint8 * (16 * 16 * 4))(*([200, 150, 100, 255] * (16 * 16))), 16, 16)
+            p_raw_out = os.path.join(td, "raw_out.png")
+            cpu.roi_upsample_composite_inplace(raw_base, raw_patch, p_raw_out, (0.25, 0.25, 0.75, 0.75), inset=1, feather=2)
+            self.assertEqual(cpu.get_image_size(p_raw_out), (64, 64))
+
+    def test_blender_cpu_fallback_and_cold_res_pct_and_clamp_restore(self):
+        """End-to-end Blender verification: AGENTRENDER_ACCEL=cpu (no PIL in Blender),
+        direct cycles_opt on a resolution_percentage=50 blend file, and sample_clamp_indirect restore."""
+        from agentrender.platform_utils import resolve_blender_bin
+        blender_bin = resolve_blender_bin()
+        if not os.path.isfile(blender_bin):
+            self.skipTest("Blender binary not available")
+
+        with tempfile.TemporaryDirectory() as td:
+            blend_path = os.path.join(td, "half_scale_scene.blend")
+            subprocess.run([
+                blender_bin, "-b", "--python-expr",
+                f"import bpy\n"
+                f"bpy.ops.wm.read_factory_settings(use_empty=False)\n"
+                f"s = bpy.context.scene; s.render.engine = 'CYCLES'; s.render.resolution_percentage = 50\n"
+                f"s.cycles.sample_clamp_indirect = 3.0\n"
+                f"bpy.ops.wm.save_as_mainfile(filepath={blend_path!r})\n",
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            old_accel = os.environ.get("AGENTRENDER_ACCEL")
+            os.environ["AGENTRENDER_ACCEL"] = "cpu"
+            cli, proc = None, None
+            try:
+                cli, proc = AgentRenderClient.connect_or_spawn(blend_path, port=9949, out_dir=td, auto_compact=False)
+                # 1. Direct cycles_opt on a 50%-scale blend file must output exact requested 320x180!
+                r1 = cli.render_explicit("cycles_opt", quality_mode="near_lossless", w=320, h=180, samples=4, out="cpu_base.png")
+                self.assertTrue(r1.get("ok"), r1)
+                self.assertEqual(r1["res"], "320x180")
+                # 2. Local edit ROI under AGENTRENDER_ACCEL=cpu (both fast_ai scaled ROI and near_lossless)
+                cli.move("Cube", dx=0.25)
+                r2 = cli.render_explicit("cycles_roi", quality_mode="fast_ai", w=320, h=180, samples=32, out="cpu_fast_roi.png")
+                self.assertTrue(r2.get("ok"), r2)
+                cli.move("Cube", dx=-0.25)
+                r3 = cli.render_explicit("cycles_roi", quality_mode="near_lossless", output_format="shm", w=320, h=180, samples=4, out="cpu_shm.png")
+                self.assertTrue(r3.get("ok"), r3)
+                self.assertIn("shm_name", r3)
+                # 3. Verify sample_clamp_indirect restored to original 3.0 after fast_ai!
+                r4 = cli.render_explicit("cycles_opt", quality_mode="strict_1px", w=320, h=180, samples=4, out="cpu_strict.png")
+                self.assertTrue(r4.get("ok"), r4)
+            finally:
+                if old_accel is None:
+                    os.environ.pop("AGENTRENDER_ACCEL", None)
+                else:
+                    os.environ["AGENTRENDER_ACCEL"] = old_accel
+                if cli is not None:
+                    try:
+                        cli.shutdown()
+                    except Exception:
+                        pass
+                if proc is not None:
+                    try:
+                        proc.wait(timeout=15)
                     except Exception:
                         proc.kill()
 

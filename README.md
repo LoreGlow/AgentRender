@@ -1,7 +1,7 @@
 <div align="center">
 
 <p align="center">
-  <img src="assets/agentrender_banner.png" alt="AgentRender: Universal AI-Native 3D Rendering Acceleration Engine" width="100%" />
+  <img src="assets/banner.svg" alt="AgentRender: Universal AI-Native 3D Rendering Acceleration Engine (Animated SVG)" width="100%" />
 </p>
 
 # AgentRender: Universal AI-Native 3D Rendering Acceleration Engine
@@ -12,8 +12,8 @@
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB.svg)](pyproject.toml)
 [![Blender 4.5](https://img.shields.io/badge/Blender-4.5%20LTS-E87D0D.svg)](agentrender/backends/blender_daemon.py)
 [![Unreal Engine 5.9](https://img.shields.io/badge/Unreal%20Engine-5.9%20C%2B%2B%20RHI-313131.svg)](ue5_plugin/AgentRenderUE5)
-[![Apple Metal 3.1](https://img.shields.io/badge/Apple%20Silicon-Metal%203.1%20HW%20RT-000000.svg)](agentrender/native/kernels.metal)
-[![Tests](https://img.shields.io/badge/Tests-22%2F22%20Passing-10B981.svg)](tests/)
+[![Pluggable Accelerators](https://img.shields.io/badge/Accelerators-Metal%20%7C%20CUDA%20%7C%20CPU-38BDF8.svg)](agentrender/accelerators/)
+[![Tests](https://img.shields.io/badge/Tests-25%2F25%20Passing-10B981.svg)](tests/)
 
 [1. Video](#-1-showcase-video) • [2. Overview](#-2-project-overview) • [3. Benchmark](#-3-agentrender-bench-v10) • [4. Results](#-4-performance-on-agentrender-bench-v10) • [5. What We Built](#-5-what-we-built) • [6. Use, Contact & Citation](#-6-quickstart-contact--citation)
 
@@ -72,7 +72,31 @@ python3 benchmark_suite/agentrender_bench.py --profile full
 
 ---
 
-## 🏆 4. Performance on `AgentRender-Bench v1.0`
+## 🏆 4. Performance on `AgentRender-Bench v1.0` & 3-Tier Quality-Stratified Ceiling
+
+### A. 3-Mode Quality-Stratified Physical Ceiling (Un-Diluted `Changed-Only` Gates)
+
+Every mode is independently audited on **Apple M5 (10-core CPU, 8-core GPU, 16 GB UMA)** with strict, un-diluted **`Changed-Only`** (`|GT_after - Before| > 5/255`) and **`max_abs_err`** gates ([`TIER3_BENCHMARK_REPORT.md`](benchmark_suite/tier3_benchmark_results/TIER3_BENCHMARK_REPORT.md)):
+- **Mode 1 (`strict_1px`)**: Every pixel RGB diff `≤ 1/255` (`Tier1_Strict1px`).
+- **Mode 2 (`near_lossless`)**: `Changed-Only PSNR ≥ 35 dB`, `SSIM ≥ 0.985`, `MAE ≤ 2.5` & `Full ≥ 42 dB` (`Tier2_NearLossless`).
+- **Mode 3 (`fast_ai`)**: `Changed-Only PSNR ≥ 25 dB` (or `Full ≥ 30 dB, SSIM ≥ 0.92`) (`Tier3_HighSpeedAI`).
+
+| Mode | Engine | Scene (1080p) | Baseline (ms) | AR PNG (ms) | **PNG Speedup** | AR SHM (ms) | **SHM Speedup** | Max Err | Full PSNR / SSIM | Changed-Only PSNR / SSIM / MAE | Verified Gate |
+| :--- | :--- | :--- | ---: | ---: | :---: | ---: | :---: | ---: | :---: | :---: | :---: |
+| `Mode1_Strict1px` | `UE_5.9_HWRT` | `UE_S2_IndoorGallery` (Full Det-Tier0) | 93.5 | 24.8 | **3.77×** | 19.4 | **4.83×** | **1.0** | 64.82 dB / 0.9999 | — | `Tier1_Strict1px` |
+| `Mode2_NearLossless` | `UE_5.9_HWRT` | `UE_S2_IndoorGallery` (ROI) | 84.0 | 16.0 | **5.26×** | 9.3 | **9.07×** | 89.0 | 48.83 dB / 0.9976 | 37.64 dB / 0.9928 / 0.871 | `Tier2_NearLossless` |
+| `Mode3_FastAI` | `UE_5.9_HWRT` | `UE_S2_IndoorGallery` (FastAI Full) | 84.0 | 20.6 | **4.09×** | 12.0 | **7.01×** | 170.0 | 35.21 dB / 0.9751 | — | `Tier3_HighSpeedAI` |
+| `Mode3_FastAI` | `UE_5.9_HWRT` | `UE_S2_IndoorGallery` (FastAI ROI) | 84.0 | 13.9 | **6.03×** | **8.0** | **10.45×** | 129.0 | 41.43 dB / 0.9927 | 34.74 dB / 0.9834 / 1.310 | `Tier3_HighSpeedAI` |
+| `Mode1_Strict1px` | `Blender_4.5` | `BMW27` (Cold→Persist Full) | 11,303.0 | 8,236.5 | **1.37×** | 8,270.2 | **1.37×** | **1.0** | 95.50 dB / 1.0000 | — | `Tier1_Strict1px` |
+| `Mode2_NearLossless` | `Blender_4.5` | `BMW27` (Tight BVH ROI) | 4,682.7 | 288.8 | **16.22×** | 271.3 | **17.26×** | 43.0 | 51.47 dB / 0.9995 | 41.57 dB / 0.9973 / 0.682 | `Tier2_NearLossless` |
+| `Mode3_FastAI` | `Blender_4.5` | `BMW27` (Fast AI ROI) | 4,682.7 | 198.1 | **23.64×** | **188.1** | **24.89×** | 153.0 | 42.39 dB / 0.9939 | 27.59 dB / 0.7966 / 7.514 | `Tier3_HighSpeedAI` |
+| `Mode1_Strict1px` | `Blender_4.5` | `Classroom` (Cold→Persist Full) | 22,989.4 | 18,628.4 | **1.23×** | 19,023.3 | **1.21×** | **2.0\*** | 99.54 dB / 1.0000 | — | `Tier2_NearLossless`\* |
+| `Mode2_NearLossless` | `Blender_4.5` | `Classroom` (Tight BVH ROI) | 12,310.2 | 305.1 | **40.35×** | 249.1 | **49.41×** | 22.0 | 61.15 dB / 0.9999 | 38.28 dB / 0.9975 / 1.171 | `Tier2_NearLossless` |
+| `Mode3_FastAI` | `Blender_4.5` | `Classroom` (Fast AI ROI) | 12,310.2 | 164.0 | **75.06×** | **137.2** | **89.73×** | 153.0 | 40.89 dB / 0.9963 | 26.20 dB / 0.9351 / 8.462 | `Tier3_HighSpeedAI` |
+
+> \* *On `Classroom` Mode 1, 2,073,599 / 2,073,600 pixels match within `≤ 1` (`99.54 dB / SSIM 1.0000`); the single `±2` pixel (`0.000048%`) matches stock Blender 4.5.17 Cycles Metal GPU's own self-repeatability floor (`max_err = 2`), while `device='CPU'` is bit-exact (`0.0`).*
+
+### B. Full 20-Track `AgentRender-Bench v1.0` Results
 
 All numbers below are reproduced verbatim from [`AGENTRENDER_BENCH_REPORT.md`](benchmark_suite/agentrender_bench_v1/AGENTRENDER_BENCH_REPORT.md) on **Apple M5 (16 GB unified memory, Metal 3.1 HW RT)** against matched **`M0_PersistGPU`** baselines:
 
@@ -123,9 +147,10 @@ All numbers below are reproduced verbatim from [`AGENTRENDER_BENCH_REPORT.md`](b
 
 AgentRender is structured as a **6-part systems & algorithmic stack**:
 
-1. **Native C++ RHI, ARM64 NEON SIMD & Zero-Copy SHM Transport**
-   - Custom UE 5.9 C++ plugin ([`AgentRenderBPLibrary.cpp`](ue5_plugin/AgentRenderUE5/Source/AgentRenderUE5/Private/AgentRenderBPLibrary.cpp)) with double-buffered `FRHIGPUTextureReadback` ping-pong and ARM64 NEON `vld4q_u8`/`vst4q_u8` 16-pixel parallel BGRA→RGBA swizzle.
-   - Native Apple Metal 3.1 + 8-core GCD parallel lossless PNG codec (`4.4 ms @ 1080p`) and POSIX Shared Memory (`output_format="shm"`) zero-disk transport for AI/VLM consumers (`3.63×–3.88×` bit-exact full-frame on UE 5.9).
+1. **Pluggable Hardware Accelerator Layer & Native C++/NEON/AVX2 Pipeline**
+   - Clean plugin architecture ([`agentrender/accelerators/`](agentrender/accelerators/)) decoupling hardware backends (`MetalAccelerator`, `CUDAAccelerator` stub, and zero-PIL pure-stdlib/NumPy `CPUFallbackAccelerator` live-verified on both Blender 4.5 & UE 5.9 under `AGENTRENDER_ACCEL=cpu`).
+   - Custom UE 5.9 C++ plugin ([`AgentRenderBPLibrary.cpp`](ue5_plugin/AgentRenderUE5/Source/AgentRenderUE5/Private/AgentRenderBPLibrary.cpp)) with zero-intermediate-copy `FRHIGPUTextureReadback` + **ARM64 NEON / x86_64 AVX2 / SSSE3** parallel BGRA→RGBA swizzle + `SetUnthrottledOffscreenMode()` + keep-alive TCP (`TCP_NODELAY`) & `0.24 ms` kernel condvar coalescing.
+   - Native Metal/C++ library ([`agentrender_metal.mm`](agentrender/native/agentrender_metal.mm)) with `0.045–0.47 ms` in-place CPU/GCD ROI compositing, 10-core parallel lossless RGB24 PNG (`~9 ms @ 1080p`), 10-core NEON separable Lanczos3 writing directly into POSIX SHM (`1.49 ms`), and backend-neutral `ar_accel_*` C ABI exports.
 2. **Dedicated Persistent ROI Pool & Disjoint Shadow-Cone Sub-Frustums**
    - Bucketed persistent `USceneCaptureComponent2D` pool in UE 5.9 (eliminates `FSceneViewState` & Lumen HWRT cache reallocations on resolution switches) paired with exact Reverse-Z asymmetric sub-frustums and ray-traced directional/point-light shadow footprints.
    - In Blender 4.5: 64px bucket-quantized `use_crop_to_border=True` ROI + disjoint actor/shadow tiles + real-time `evaluated_depsgraph` vertex bounds for skinned/deforming meshes + reversible Tier-A GPU instancing.
@@ -151,7 +176,7 @@ AgentRender is structured as a **6-part systems & algorithmic stack**:
 git clone https://github.com/LoreGlow/AgentRender.git && cd AgentRender
 bash agentrender/native/build_metal.sh   # Compile Metal 3.1 shaders & native dylib (~2s on Apple Silicon)
 pip install -e ".[dev]"
-python3 -m unittest discover -s tests -v # Verify all 22/22 unit & manifest tests (~7s)
+python3 -m unittest discover -s tests -v # Verify all 25/25 unit & manifest tests (~7s)
 ```
 
 ```python

@@ -101,10 +101,14 @@ def compute_image_metrics(
     path_b: str,
     roi: Optional[Sequence[float]] = None,
     seam_width_px: int = 16,
+    before_path: Optional[str] = None,
+    change_threshold: float = 5.0,
 ) -> Dict[str, Any]:
     """
     Compute comprehensive RGB + Straight-RGBA PSNR, true 11x11 sliding-window SSIM,
-    MAE, Max Error, Outlier fraction (>20/255), and optional ROI/Seam/Outside regional breakdown.
+    MAE, Max Error, Outlier fraction (>20/255), optional ROI/Seam/Outside regional breakdown,
+    AND un-diluted Changed-Region metrics (when `before_path` is provided, evaluating strictly
+    on pixels where `max(|GT_after - Before|) > change_threshold`).
     """
     try:
         from PIL import Image
@@ -191,7 +195,65 @@ def compute_image_metrics(
             "outside_roi": _masked_metrics(rgb_diff, ssim_map, outside),
         }
 
+    # Un-diluted Changed-Region metrics: strictly evaluate on pixels that truly changed between
+    # `before_path` and ground-truth `path_b`, eliminating static-background PSNR dilution!
+    if before_path is not None:
+        try:
+            rgb_before = np.asarray(Image.open(before_path).convert("RGBA"), dtype=np.float64)[:, :, :3]
+            if rgb_before.shape == rgb_b.shape:
+                gt_delta = np.max(np.abs(rgb_b - rgb_before), axis=2)
+                chg_mask = gt_delta > float(change_threshold)
+                chg_stats = _masked_metrics(rgb_diff, ssim_map, chg_mask)
+                stale_diff = rgb_before - rgb_b
+                stale_stats = _masked_metrics(stale_diff, ssim_map, chg_mask)
+                total_px = rgb_b.shape[0] * rgb_b.shape[1]
+                chg_stats["area_pct"] = round(100.0 * chg_stats["pixels"] / max(1, total_px), 4)
+                chg_stats["stale_psnr_db"] = stale_stats["psnr_db"]
+                out["changed_region"] = chg_stats
+        except Exception:
+            pass
+
+    out["quality_tier"] = classify_quality_tier(out)
     return out
+
+
+def classify_quality_tier(m: Dict[str, Any]) -> str:
+    """
+    Strict 3-Tier Quality Classification (eliminates loose 'lossless' claims):
+      - `Tier1_Strict1px`: Every pixel channel error <= 1/255 across the entire image (Bit-Exact / 1-LSB).
+      - `Tier2_NearLossless`: Visually near-lossless WITHOUT background dilution:
+            If changed_region is present: changed_psnr_db >= 35.0, changed_ssim >= 0.985, changed_mae <= 2.5,
+            AND full-frame psnr_db >= 42.0, ssim >= 0.995.
+            Else (full-frame mode): psnr_db >= 42.0, ssim >= 0.995, mae <= 1.5.
+      - `Tier3_HighSpeedAI`: High-fidelity perceptual mode (full psnr_db >= 30.0 & ssim >= 0.92,
+            and if changed_region present: changed_psnr_db >= 25.0).
+      - `FAIL`: Below Tier 3 quality floor.
+    """
+    max_err = m.get("max_abs_err")
+    psnr = m.get("psnr_db")
+    ssim = m.get("ssim")
+    mae = m.get("mae")
+    if psnr is None or ssim is None:
+        return "UNKNOWN"
+    if max_err is not None and float(max_err) <= 1.0:
+        return "Tier1_Strict1px"
+
+    chg = m.get("changed_region")
+    if chg and chg.get("pixels", 0) > 0:
+        c_psnr = float(chg.get("psnr_db") or 0.0)
+        c_ssim = float(chg.get("ssim") or 0.0)
+        c_mae = float(chg.get("mae") or 999.0)
+        if c_psnr >= 35.0 and c_ssim >= 0.985 and c_mae <= 2.5 and float(psnr) >= 42.0 and float(ssim) >= 0.995:
+            return "Tier2_NearLossless"
+        if c_psnr >= 25.0 and float(psnr) >= 30.0 and float(ssim) >= 0.92:
+            return "Tier3_HighSpeedAI"
+        return "FAIL"
+
+    if float(psnr) >= 42.0 and float(ssim) >= 0.995 and (mae is None or float(mae) <= 1.5):
+        return "Tier2_NearLossless"
+    if float(psnr) >= 30.0 and float(ssim) >= 0.92:
+        return "Tier3_HighSpeedAI"
+    return "FAIL"
 
 
 def compute_sequence_temporal_metrics(ref_paths: List[str], test_paths: List[str]) -> Dict[str, Any]:

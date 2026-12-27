@@ -24,6 +24,33 @@ class AgentRenderClient:
         self.router = AgenticTierRouter()
         self.state = SceneSessionState()
         self._lock = threading.RLock()
+        self._sock: Optional[socket.socket] = None
+        self._recv_buf: bytearray = bytearray()
+
+    def _close_sock(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except Exception:
+                pass
+            self._sock = None
+        self._recv_buf.clear()
+
+    def _ensure_sock(self) -> socket.socket:
+        if self._sock is None:
+            sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except Exception:
+                pass
+            self._sock = sock
+            self._recv_buf.clear()
+        else:
+            self._sock.settimeout(self.timeout)
+        return self._sock
+
+    def __del__(self) -> None:
+        self._close_sock()
 
     @classmethod
     def connect_or_spawn(
@@ -31,14 +58,17 @@ class AgentRenderClient:
         scene_path: Optional[str] = None,
         port: int = 9912,
         out_dir: str = "./agentrender_outputs",
-        blender_bin: str = "/Applications/Blender.app/Contents/MacOS/Blender",
-        ue_editor_bin: str = "/Users/Shared/Epic Games/UE_5.9/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor",
+        blender_bin: Optional[str] = None,
+        ue_editor_bin: Optional[str] = None,
         ue_map: Optional[str] = None,
         ue_hwrt: bool = False,
         startup_timeout: float = 60.0,
         auto_compact: bool = True,
     ) -> Tuple["AgentRenderClient", Optional[subprocess.Popen]]:
-        """Connect to an active daemon or spawn a persistent headless Metal GPU daemon (Blender OR Unreal Engine 5.x)."""
+        """Connect to an active daemon or spawn a persistent headless GPU daemon (Blender OR Unreal Engine 5.x)."""
+        from .platform_utils import resolve_blender_bin, resolve_ue_bin
+        blender_bin = resolve_blender_bin(blender_bin)
+        ue_editor_bin = resolve_ue_bin(ue_editor_bin)
         cli = cls(port=port)
         try:
             if cli.ping().get("ok"):
@@ -99,16 +129,36 @@ class AgentRenderClient:
         raise RuntimeError("Timed out spawning AgentRender GPU daemon.")
 
     def _call(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        wire = (json.dumps(payload) + "\n").encode("utf-8")
         with self._lock:
-            with socket.create_connection((self.host, self.port), timeout=self.timeout) as sock:
-                sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
-                buf = b""
-                while b"\n" not in buf:
-                    chunk = sock.recv(65536)
-                    if not chunk:
-                        break
-                    buf += chunk
-                return json.loads(buf.decode("utf-8").strip())
+            last_exc: Optional[Exception] = None
+            for attempt in range(2):
+                try:
+                    sock = self._ensure_sock()
+                    sock.sendall(wire)
+                    while True:
+                        nl = self._recv_buf.find(b"\n")
+                        if nl != -1:
+                            line = bytes(self._recv_buf[:nl])
+                            del self._recv_buf[: nl + 1]
+                            if payload.get("op") == "shutdown":
+                                self._close_sock()
+                            return json.loads(line.decode("utf-8").strip())
+                        chunk = sock.recv(65536)
+                        if not chunk:
+                            if self._recv_buf:
+                                line = bytes(self._recv_buf)
+                                self._close_sock()
+                                return json.loads(line.decode("utf-8").strip())
+                            raise ConnectionResetError("Daemon closed TCP connection")
+                        self._recv_buf.extend(chunk)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError) as exc:
+                    last_exc = exc
+                    self._close_sock()
+                    if attempt == 0 and payload.get("op") != "shutdown":
+                        continue
+                    raise
+            raise last_exc or RuntimeError("TCP RPC failed")
 
     def load_scene(self, path: str, auto_compact: bool = True, auto_frame_camera: bool = True) -> Dict[str, Any]:
         with self._lock:
@@ -247,18 +297,20 @@ class AgentRenderClient:
         support: Optional[str] = None,
         quality_mode: Optional[str] = None,
         preview_backend: str = "metal_rt",
+        output_format: str = "png",
     ) -> Dict[str, Any]:
         """
-        Automatically route to the fastest valid tier for the agent's intent:
-          - `quality_mode="strict"` (default): 100% native resolution, exact samples, unaltered bounces.
-          - `quality_mode="fast"`: bounded perceptual approximation (variance-solved spp + Metal Nyquist Lanczos3).
+        Automatically route to the fastest valid tier for the agent's intent across 3 quality modes:
+          - `quality_mode="strict_1px"`: Mode 1 (<=1 pixel diff across entire image; no ROI approximation).
+          - `quality_mode="near_lossless"` (alias `"strict"`, default): Mode 2 (un-diluted Changed-Region >=35 dB).
+          - `quality_mode="fast_ai"` (alias `"fast"`): Mode 3 (high-speed AI exploration / adaptive sampling / Lanczos3).
         """
         with self._lock:
             if quality_mode is None:
-                if intent == RenderIntent.LOCAL_EDIT and self.state.cached_quality_mode in ("strict", "fast"):
+                if intent == RenderIntent.LOCAL_EDIT and self.state.cached_quality_mode in ("strict_1px", "near_lossless", "fast_ai", "strict", "fast"):
                     eff_qmode = self.state.cached_quality_mode
                 else:
-                    eff_qmode = "strict"
+                    eff_qmode = "near_lossless"
             else:
                 eff_qmode = str(quality_mode).strip().lower()
 
@@ -285,6 +337,7 @@ class AgentRenderClient:
                 "op": "render",
                 "mode": decision.tier,
                 "quality_mode": eff_qmode,
+                "output_format": str(output_format).strip().lower(),
                 "frame": int(frame),
                 "w": int(w),
                 "h": int(h),

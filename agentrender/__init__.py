@@ -2,7 +2,7 @@
 
 __version__ = "4.0.0"
 
-from .router import AgenticTierRouter, RenderDecision, RenderIntent, SceneSessionState
+from .router import AgenticTierRouter, QualityMode, RenderDecision, RenderIntent, SceneSessionState, normalize_quality_mode
 from .client import AgentRenderClient
 from .harnesses import (
     CANONICAL_TOOLS,
@@ -17,6 +17,8 @@ from .harnesses import (
 __all__ = [
     "__version__",
     "AgenticTierRouter",
+    "QualityMode",
+    "normalize_quality_mode",
     "RenderDecision",
     "RenderIntent",
     "SceneSessionState",
