@@ -232,6 +232,9 @@ class TestAgentRenderV4Audited(unittest.TestCase):
           5. Metal Hardware RT preview (`preview_backend='metal_rt'`) renders exact target resolution!
           6. P1: Multi-client HTTP REST server isolates sessions, blocks `..` path traversal (400), and rejects >1MB payloads (413).
         """
+        from agentrender.platform_utils import resolve_blender_bin
+        if not os.path.isfile(resolve_blender_bin()):
+            self.skipTest("Live auditor requires Blender")
         with tempfile.TemporaryDirectory() as td:
             # Build a 5-cube shared-mesh OBJ scene
             obj_path = os.path.join(td, "five_cubes.obj")

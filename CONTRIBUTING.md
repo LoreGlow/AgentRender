@@ -1,23 +1,29 @@
 # Contributing to AgentRender
 
-Thank you for your interest in contributing to **AgentRender**!
+Start from a full checkout. The SDK wheel contains the client and build recipes. Development tests, UE plugin sources and GPU benchmarks live in this repository.
 
-## Development Setup
+## Local checks
+
+Use a virtual environment with Python 3.9 or newer. These checks run without downloading any scenes.
 
 ```bash
-# 1. Compile native Apple Metal 3.1 shaders & C++/ObjC++ library (Apple Silicon macOS)
-bash agentrender/native/build_metal.sh
-
-# 2. Install editable package with dev dependencies
-pip install -e ".[dev]"
-
-# 3. Run the full unit & live-daemon regression test suite (~6s)
-python3 -m unittest discover -s tests -v
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev]' build
+python -m pytest -q -rs tests
+python scripts/check_docs.py
+python -m build
+python scripts/check_sdk.py dist
 ```
 
-## Engineering & Benchmark Standards
+Keep only the current build in `dist/`. Read the skip reasons. Linux contributors can follow [NVIDIA setup](docs/LINUX_NVIDIA.md) and [GPU validation](docs/VALIDATION.md). Apple Silicon contributors can build locally with `bash agentrender/native/build_metal.sh`. Do not commit generated binaries, scene backups, private projects or engine sources.
 
-1. **Zero Silent Approximation**: Never alter resolution, sample count, or bounce depth in `quality_mode="strict"`. Perceptual approximations belong exclusively in `quality_mode="fast"` and must be reported in telemetry.
-2. **Authoritative Cache Invalidation**: Any change to resolution, frame, camera, lighting, world shader, `samples`, `motion_blur`, or `adaptive_threshold` must invalidate ROI caches and promote to full-frame rendering.
-3. **Non-Destructive Scene Operations**: Never delete user `bpy.data.objects` or mutate shared mesh `DATA` material slots when editing a single instance.
-4. **Reproducible Benchmarks**: All benchmark PRs must report against a matched `M0_PersistGPU` baseline (`use_persistent_data=True`, GPU OIDN, GPU Compositor) using one-way forward edits, 11×11 Gaussian sliding-window SSIM, and fixed RNG seeds.
+## Changing a renderer
+
+- Provide a minimal failing example and test a fallback. Preserve scene state, shared meshes, render passes and user preferences. Invalidate cached pixels when changes can affect the whole image.
+- Base decisions on observable work such as output dimensions, dirty regions, memory limits and device capabilities. Keep named cameras and scenario choices in benchmark fixtures. Avoid branches keyed on scene files, assets or benchmark order.
+- Retain the public [quality checks](agentrender/metrics.py). Report skipped cases, slowdowns and unmeasured values. Document output format, freshness and cache state. Measure full jobs and individual stages separately.
+- For speed claims, include the original renderer with matched settings, the last relevant SDK and the candidate. Keep a workload outside the tuning set. Record its selection before testing. Distinct filenames or a high average speedup do not establish generality.
+- Separate correctness changes, benchmark changes and optimizations in the review description. Include the relevant tests, hardware and revisions. State what you could not run.
+
+Use [private reporting](SECURITY.md) for sensitive issues. Include only redacted logs in public issues.

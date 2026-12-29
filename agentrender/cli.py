@@ -1,7 +1,8 @@
 """
-AgentRender v2.0 CLI (`agentrender`)
+AgentRender CLI (`agentrender`)
 ====================================
 Commands:
+  - agentrender doctor         : Inspect editor paths and optional CUDA support as JSON
   - agentrender configure      : Pin source checkouts and local patches
   - agentrender setup --auto   : Build and activate local acceleration
   - agentrender build          : Inspect or run an individual job
@@ -97,6 +98,8 @@ def main():
 
     from .build_pipeline import register
     register(sub)
+    from . import diagnostics
+    diagnostics.register(sub)
     from .platform_utils import resolve_blender_bin, resolve_ue_bin
     ps = sub.add_parser("serve", help="Start persistent headless GPU daemon on any 3D scene (.blend/.uproject/.glb/.usd/.fbx/.obj/...)")
     ps.add_argument("--scene", help="Path to 3D scene/project (.blend, .uproject, .glb, .gltf, .usd, .usdz, .fbx, .obj, .ply, .stl)")

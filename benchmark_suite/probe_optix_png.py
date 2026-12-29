@@ -55,7 +55,10 @@ def render_series(out, arm, tier, width, height, samples):
             raise RuntimeError("Wrong SDK or CUDA backend")
         devices = adapter['active_devices']
     library = os.environ.get('AR_CUDA_LIB') if sdk else None
-    if library and str(Path(library).resolve()) not in Path('/proc/self/maps').read_text():
+    loaded = {Path(line.split(None, 5)[5].strip()).resolve()
+              for line in Path('/proc/self/maps').read_text().splitlines()
+              if 'libagentrender_cuda.so' in line}
+    if (library and loaded != {Path(library).resolve(strict=True)}) or (not sdk and loaded):
         raise RuntimeError("Wrong CUDA library")
     binary = hashlib.sha256(Path(library).read_bytes()).hexdigest() if library else None
     for idx, factor in enumerate((1., .96, 1.04, 1.08, .92)):

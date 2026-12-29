@@ -65,3 +65,9 @@ agentrender/native/.cuda_build_*.so
 ue5_plugin/*/Binaries/
 ue5_plugin/*/Intermediate/
 ue5_plugin/*/Saved/
+
+# Locally generated Metal libraries and Blender autosaves
+agentrender/native/*.dylib
+agentrender/native/*.metallib
+agentrender/native/*.air
+*.blend[0-9]*

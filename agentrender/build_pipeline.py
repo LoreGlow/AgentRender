@@ -178,6 +178,8 @@ def build(action, target, manifest=None, jobs=4):
         volume = next(p for p in (directory, *directory.parents) if p.exists())
         return dict(ok=True, target=target, key=fingerprint(data), inputs=data,
                     free_bytes=shutil.disk_usage(volume).free, workspace=str(directory))
+    if action == "status" and not directory.exists():
+        return dict(ok=True, state="idle", target=target, busy=False, active=None)
     import fcntl
     directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (directory/"lock").open("a") as lock:

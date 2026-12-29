@@ -1,0 +1,43 @@
+name: CPU checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.9', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install '.[dev]' build
+      - run: python -m compileall -q agentrender benchmark_suite scripts
+      - run: python -m pytest -q -rs tests
+      - run: python scripts/check_docs.py
+      - name: Verify source-only archives and CLI outside the source tree
+        run: |
+          python -m build
+          python scripts/check_sdk.py dist
+          python -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/python" -m pip install --no-index --no-deps dist/*.whl
+          cd "$RUNNER_TEMP"
+          clean/bin/agentrender doctor
+          clean/bin/agentrender build status cuda
+          clean/bin/agentrender harness-config --target cursor

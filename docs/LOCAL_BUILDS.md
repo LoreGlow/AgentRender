@@ -1,6 +1,6 @@
 # 用 AI 在本机构建 AgentRender
 
-SDK 版本 `5.3.0a2`。本流程面向 Linux x86-64 和 NVIDIA。发布包包含控制器、Python SDK、原生加速库的源码和构建脚本。Blender、UE、SDK 工具链、项目、模型文件、引擎补丁和编译产物都留在本机。UE 插件的源目录由使用者提供。现有仓库用户可直接使用 `ue5_plugin/`。
+开发版本 `5.3.0a3`。本流程面向 Linux x86-64 和 NVIDIA。发布包包含控制器、Python SDK、原生加速库的源码和构建脚本。Blender、UE、SDK 工具链、项目、模型文件、引擎补丁和编译产物都留在本机。UE 插件的源目录由使用者提供。现有仓库用户可直接使用 `ue5_plugin/`。
 
 ## 交给 AI 的任务
 
@@ -100,7 +100,7 @@ agentrender mcp --build-config "$HOME/ar-private/v1.json"
 ## 版本发布
 
 1. 在 pyproject.toml 与 agentrender/__init__.py 中保持 SDK 版本一致。使用 GitHub Actions 的 AgentRender SDK 手动运行做预演，只上传构建产物供检查。
-2. `sdk-v5.3.0a2` 这样的版本标签触发 SDK 发布。main 分支仍使用原来的 Pages 流程。发行工作流只从 dist 取单个 wheel 与源码包，校验白名单、版本和 SHA-256。不会上传用户的补丁、引擎、项目、CUDA 动态库和 UE 插件。Mac 用户可在源码环境用原有的 build_metal.sh 构建 Metal 库。
+2. `sdk-v5.3.0a3` 这样的版本标签触发 SDK 发布。main 只有官网首页或媒体资源变更时才会自动请求网站部署，仍须满足环境权限。发行工作流只从 dist 取单个 wheel 与源码包，校验白名单、版本和 SHA-256。不会上传用户的补丁、引擎、项目、CUDA 动态库和 UE 插件。Mac 用户可在源码环境用原有的 build_metal.sh 构建 Metal 库。
 3. GPU 验收是发布必需步骤。在受信任的自托管 Linux x64 运行器上启用仓库变量 `AGENTRENDER_GPU_CI=true`，添加 `agentrender-gpu` 标签，准备 CUDA 开发环境、Python 测试依赖和 `AR_BLENDER_BIN`。将运行器环境变量 `AR_NVIDIA_BENCHMARK_CONFIG` 指向下文的本地配置。限制创建 SDK 标签和操作自托管运行器的权限。GPU 测试跳过、失败或未完成时，不会创建 Release。
 4. GitHub Release 默认由推送 SDK 标签触发。若还需发布到 PyPI，请确认项目所有权，配置 [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/using-a-publisher/)，绑定 sdk-release.yml 和 pypi 环境，设置仓库变量 `AGENTRENDER_PYPI=true`。默认关闭 PyPI 上传。
 
@@ -142,6 +142,8 @@ UE 插件提供实验性的 Linux Vulkan 控制台变量 `ar.ReadbackFence 1`，
 ```bash
 python benchmark_suite/release_gate.py --config "$AR_NVIDIA_BENCHMARK_CONFIG" --out "$RUNNER_TEMP/ar-check-$RANDOM"
 ```
+
+完整步骤和判定规则见[验证协议](VALIDATION.md)。两个 SDK 各自构建 CUDA 库和 UE 插件，第二轮回放首轮相机和曝光。可用 --blender-only 单测 Blender，部分通过不能触发正式发布。
 
 默认 strict 两端均使用 1 线程，其他档位两端均使用 16 线程。如需验证自编译引擎替换，加上 `scoped_blender` 字段，指向启用了补丁的可执行文件。此时 strict 候选使用 16 线程并开启上述同步限制。要评估引擎补丁自身，另做同引擎同 SDK 的单变量对照。独立 UE 重新渲染使用原生 PNG、插件 PNG 和第二次原生 PNG。balanced 与 relaxed 共享同一组全质量输入，分别按各自阈值评分。所有地图和场景的结果都保存在本机。每个引擎每档须有完整任务、画质全过、UE 参考重绘全过，且本档总时间下降。未通过的组不作为发布性能结论。
 

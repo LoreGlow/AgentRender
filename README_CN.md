@@ -8,9 +8,9 @@
 
 [渲染第一张图](#渲染第一张图) · [接入虚幻引擎](#接入虚幻引擎) · [连接智能体](#连接智能体) · [性能实测](#性能实测) · [本机构建](docs/LOCAL_BUILDS.md)
 
-> **5.3.0-alpha.2 · Linux + NVIDIA 预览版**
+> **5.3.0-alpha.3 · Linux + NVIDIA 开发快照，尚未发布**
 >
-> 可以直接使用已安装的 Blender 和 UE，按需启用引擎改动。UE 同帧 PNG 导出已通过像素校验，独立重绘仍未通过三档验收。[实测结果与限制](docs/RELEASE_5_3_ALPHA_2.md)
+> 可直接使用本机编辑器。UE 同帧 PNG 导出通过了像素校验，独立重绘仍未通过发布验收。[当前验证结果](docs/VALIDATION.md) · [变更记录](CHANGELOG.md) · [安全说明](SECURITY.md)
 
 ## 按任务选择接口
 
@@ -37,6 +37,7 @@ python -m pip install -e '.[metrics]'
 export AR_BLENDER_BIN=/path/to/blender
 agentrender setup --auto --check
 agentrender setup --auto
+agentrender doctor --require blender cuda
 ```
 
 确认端口 19912 空闲，在仓库根目录运行下面的 Python 示例。它会加载仓库自带的日景场景，写出 `agentrender_outputs/first.png`。NVIDIA 后端正常启动时，`ping()` 返回的 `accelerator` 为 `cuda`。
@@ -104,6 +105,8 @@ agentrender api --port 8090 --daemon-port 9912
 
 ## 性能实测
 
+下图和表格保留 alpha.2 的历史测量。最新复测、游戏读帧和未通过项见[当前验证结果](docs/VALIDATION.md)。
+
 ### Blender 独立全帧重绘
 
 **以未加载 AgentRender 的官方 Blender 4.5.3 为 1×**，使用 Cycles OptiX，关闭持久化数据。每档内，原生、[alpha.1](https://github.com/LoreGlow/AgentRender/commit/96802b86f071f555987c7241845efa40beca4b42) 和 alpha.2 使用同一张显卡、相同 CPU 线程数、分辨率和采样预算。加速比为原生总耗时除以对应版本总耗时。横条越长越快，右侧为每帧平均毫秒数。
@@ -141,7 +144,7 @@ agentrender api --port 8090 --daemon-port 9912
   title   = {AgentRender},
   author  = {{LoreGlow and Contributors}},
   year    = {2026},
-  version = {5.3.0a2},
+  version = {5.3.0a3},
   url     = {https://github.com/LoreGlow/AgentRender}
 }
 ```

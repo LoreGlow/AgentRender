@@ -18,13 +18,18 @@ def score(pair):
     tier, tag = ref["tier"], ref["tag"]
     name = f"{tier}_{tag}.npy"
     candidate = folder.with_name(folder.name[:-5]+"_opt")
+    if (folder/name).samefile(candidate/name):
+        raise ValueError("Shared source and candidate output")
     a, b = np.load(folder/name), np.load(candidate/name)
-    if a.shape != b.shape:
+    work = ref["workload"]
+    shape = (3 if tag == "animation" else 1, work["height"], work["width"], 4)
+    if a.shape != shape or b.shape != shape or a.dtype != np.uint8 or b.dtype != np.uint8:
         raise ValueError(name)
     row = dict(scene=folder.name[:-5], tier=tier, tag=tag,
                base_ms=ref["ms"]+ref["edit_ms"], opt_ms=result["ms"]+result["edit_ms"],
                base_edit=ref["edit_ms"], opt_edit=result["edit_ms"],
                edits=result["edits"], omitted=result["omitted"], reason=result["reason"],
+               workload=work, cuda_sha256={"base": ref["cuda_sha256"], "opt": result["cuda_sha256"]},
                frames=[])
     before = np.load(folder/f"{tier}_view3.npy")[0] if tag == "edit" else None
     with tempfile.TemporaryDirectory() as tmp:
@@ -47,7 +52,7 @@ def pairs(parent):
         if len(a) != len(b) or not a:
             raise RuntimeError(f"Incomplete traces in {folder}")
         for x, y in zip(a, b):
-            if any(x[k] != y[k] for k in ("tag", "tier", "edits")):
+            if any(x[k] != y[k] for k in ("tag", "tier", "edits", "workload")):
                 raise RuntimeError(f"Mismatched tasks in {folder}")
             yield folder, x, y
 

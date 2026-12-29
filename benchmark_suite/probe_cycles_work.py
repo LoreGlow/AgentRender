@@ -1,4 +1,5 @@
 """Run inside Blender with --disable-autoexec. Use a fresh process per checkout and input."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,13 @@ def run(folder, w, h, spp, count):
             raise RuntimeError("The release comparison requires OptiX and the native CUDA backend")
         if Path(os.environ["AR_BENCH_PACKAGE"]).resolve() not in Path(daemon.__file__).resolve().parents:
             raise RuntimeError("Unexpected SDK import")
+    if os.environ.get("AR_EXPECT_CUDA_SHA256"):
+        expected = Path(os.environ["AR_CUDA_LIB"]).resolve(strict=True)
+        mapped = {Path(line.split(None, 5)[5].strip()).resolve()
+                  for line in Path("/proc/self/maps").read_text().splitlines()
+                  if "libagentrender_cuda.so" in line}
+        if mapped != {expected} or hashlib.sha256(expected.read_bytes()).hexdigest() != os.environ["AR_EXPECT_CUDA_SHA256"]:
+            raise RuntimeError("Unexpected CUDA library in Blender")
     objects = daemon.handle_request(dict(op="inspect_scene", max_objects=4096))["objects"]
     targets = [o for o in objects if o["type"] == "MESH" and "ndc" in o]
     targets.sort(key=lambda o: sum((v-.5)**2 for v in o["ndc"][:2]))
@@ -32,6 +40,10 @@ def run(folder, w, h, spp, count):
     for obj in targets[:count]:
         extent = max(y-x for x, y in zip(obj["bbox"]["min"], obj["bbox"]["max"]))
         edits.append(dict(op="move", obj=obj["name"], dx=max(extent, .001)*.025))
+
+    workload = dict(width=w, height=h, samples=spp,
+                    edits_sha256=hashlib.sha256(json.dumps(edits, sort_keys=True).encode()).hexdigest(),
+                    camera_lens=float(lens), devices=adapter["active_devices"])
 
     def signature():
         return [(layer.name, tuple(k for k in dir(layer) if k.startswith("use_pass_")
@@ -47,7 +59,8 @@ def run(folder, w, h, spp, count):
             raise RuntimeError(result)
         if signature() != original:
             raise RuntimeError("Render passes changed")
-        row = dict(tag=tag, tier=tier, ms=elapsed, edit_ms=edit_ms, edits=len(edits) if edit_ms else 0,
+        row = dict(tag=tag, tier=tier, ms=elapsed, workload=workload,
+                   cuda_sha256=os.environ.get("AR_EXPECT_CUDA_SHA256"), edit_ms=edit_ms, edits=len(edits) if edit_ms else 0,
                    mode=result["mode"], reason=result.get("promotion_reason"),
                    omitted=result.get("omitted_passes", 0), phases=result.get("phase_ms"))
         data = np.ndarray((req.get("frames", 1), h, w, 4), np.uint8, buffer=daemon.STATE["shm_block"].buf)

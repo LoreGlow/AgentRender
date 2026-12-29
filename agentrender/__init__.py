@@ -1,6 +1,6 @@
 """AgentRender client, rendering policies and AI tool integrations."""
 
-__version__ = "5.3.0a2"
+__version__ = "5.3.0a3"
 
 from .router import AgenticTierRouter, QualityMode, RenderDecision, RenderIntent, SceneSessionState, normalize_quality_mode
 from .client import AgentRenderClient

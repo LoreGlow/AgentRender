@@ -3,6 +3,9 @@ name: Deploy AgentRender Showcase to GitHub Pages
 on:
   push:
     branches: ["main"]
+    paths:
+      - "docs/index.html"
+      - "docs/media/**"
   workflow_dispatch:
 
 permissions:

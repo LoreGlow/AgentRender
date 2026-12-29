@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Official Archvis UE/NVIDIA benchmark; paired captures share one editor tick."""
+"""UE/NVIDIA capture benchmarks with separate shared-target and independent controls."""
 
-import argparse, json, os, signal, subprocess, sys, time
+import argparse, hashlib, json, os, signal, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(os.environ.get("AR_BENCH_PACKAGE") or Path(__file__).resolve().parents[1]).resolve()
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from benchmark_suite.ue_protocol import compare_setups, reference_cameras
 sys.path.insert(0, str(ROOT))
 from agentrender.client import AgentRenderClient
 from PIL import Image
@@ -20,6 +22,11 @@ g=module['handle_request'].__globals__
 original=g['handle_request']
 
 def handle(req):
+    if req.get('op') == 'benchmark_identity':
+        import os
+        loaded = {line.split(None, 5)[5].strip() for line in open('/proc/self/maps')
+                  if 'libagentrender_cuda.so' in line or 'libUnrealEditor-AgentRenderUE5.so' in line}
+        return dict(ok=True, nonce=RUN_NONCE, modules=sorted(loaded))
     if req.get('op')=='benchmark_camera':
         original({'op':'ping'})
         world=g['_get_world']().get_name()
@@ -29,23 +36,36 @@ def handle(req):
         except Exception:
             location,rotation=unreal.EditorLevelLibrary.get_level_viewport_camera_info()
             source='official editor viewport (legacy API)'
-        if world=='Interior_Lightmass':
+        if req.get('archvis') == 'Interior_Lightmass':
             location=unreal.Vector(.957489,838.992676,98.156097)
             rotation=unreal.Rotator(pitch=0,yaw=89.561661,roll=0)
             source='official saved Interior editor view (shared room geometry)'
         g['STATE']['cam_loc']=(float(location.x),float(location.y),float(location.z))
         g['STATE']['cam_rot']=(float(rotation.pitch),float(rotation.yaw),float(rotation.roll))
         g['STATE']['fov_h_deg']=75
+        replay=req.get('reference_camera')
+        if replay:
+            source='replayed reference'
+            g['STATE'].update(cam_loc=tuple(replay['loc']),cam_rot=tuple(replay['rot']),fov_h_deg=replay['fov'])
         g['STATE']['global_dirty']=True
         g['_sync_camera_transform']()
-        if world=='Exterior':
+        if replay:
+            for key in ('exposure_shutter','exposure_fstop','exposure_ev100','exposure_bias'):
+                g['STATE'][key]=replay[key]
+        elif req.get('archvis') == 'Exterior':
             g['STATE']['exposure_shutter']=0.0
             g['STATE']['exposure_ev100']=15.0
             g['STATE']['exposure_bias']=0.0
         g['_apply_calibrated_post_process'](g['STATE']['cap_actor'].capture_component2d)
         g['STATE']['full_cap_pool'].clear()
         g['STATE']['roi_cap_pool'].clear()
-        return {'ok':True,'exposure_ev100':g['STATE'].get('exposure_ev100',1.0),'exposure_shutter':g['STATE'].get('exposure_shutter'),'exposure_fstop':g['STATE'].get('exposure_fstop'),'source':source,'loc':list(g['STATE']['cam_loc']),'rot':list(g['STATE']['cam_rot']),'fov':75}
+        state=g['STATE']
+        shutter=state.get('exposure_shutter',0.0)
+        return dict(ok=True, source=source, loc=list(state['cam_loc']), rot=list(state['cam_rot']),
+                    fov=state['fov_h_deg'], exposure_shutter=shutter,
+                    exposure_fstop=state.get('exposure_fstop',4.0),
+                    exposure_bias=0.0 if shutter > 0 else state.get('exposure_bias',-2.2),
+                    exposure_ev100=state.get('exposure_ev100',1.0))
     if req.get('op') == 'surface':
         import os, hashlib
         cvar='r.Vulkan.ARSurfaceReadback'
@@ -288,6 +308,9 @@ def main():
     ap.add_argument("--maps", nargs="+", default=["Interior", "Interior_Lightmass"])
     ap.add_argument("--port", type=int, default=9987)
     ap.add_argument("--project", type=Path, help="Local project with the matching plugin installed")
+    ap.add_argument("--reference-setup", type=Path, help="Replay matching audit cameras and exposure")
+    ap.add_argument("--audit", action="store_true",
+                    help="Collect separate same-target exports and independent native repeat controls")
     ap.add_argument("--independent", action="store_true", help="Grade fresh full frames and native repeats")
     ap.add_argument("--pin-static", action="store_true", help="Experimental fixed time for a dedicated static editor session")
     ap.add_argument("--batch", action="store_true")
@@ -296,20 +319,32 @@ def main():
     ap.add_argument("--views", action="store_true", help="Native multiview capture without temporal overrides")
     ap.add_argument("--vulkan", action="store_true", help="Local Vulkan module and benchmark-only plugin required")
     ap.add_argument("--previous-cuda", type=Path, help="Optional local encoder for paired PNG comparisons")
-    ap.add_argument("--compression", choices=["0", "1"], help="Defaults to 1 for --vulkan and 0 otherwise")
+    ap.add_argument("--compression", choices=["0", "1"], help="Defaults to 1 for --audit and --vulkan, 0 otherwise")
     args = ap.parse_args()
+    if args.repeats < 1:
+        ap.error("--repeats must be positive")
+    if args.audit:
+        if args.pin_static or args.independent or args.repeats < 6 or args.repeats % 2:
+            ap.error("Use --audit on its own with an even --repeats >= 6")
+        args.independent = True
     if args.vulkan and (args.views or args.settled or args.batch or args.transfer or args.independent):
         ap.error("Use --vulkan on its own")
     if args.previous_cuda and not (args.vulkan or args.transfer):
         ap.error("Use --previous-cuda only with --vulkan or --transfer")
     if args.compression is None:
-        args.compression = "1" if args.vulkan else "0"
+        args.compression = "1" if args.vulkan or args.audit else "0"
     if args.vulkan and args.repeats < 2:
         ap.error("Use at least two repetitions with --vulkan")
     maps = [m if m.startswith(("/Engine/", "/Game/")) else "/Game/ArchvisProject/Levels/" + m
             for m in args.maps]
     if len({Path(m).name for m in maps}) != len(maps):
         ap.error("Map basenames must be distinct")
+    protocol = dict(compression=args.compression, repeats=args.repeats,
+                    pin_static=args.pin_static, maps=maps, audit=args.audit)
+    replay = {}
+    if args.reference_setup:
+        reference = json.loads(args.reference_setup.read_text())
+        replay = reference_cameras(reference, protocol)
     if args.pin_static and not args.independent:
         ap.error("--pin-static requires --independent")
     if args.independent and (args.views or args.settled or args.batch or args.transfer):
@@ -322,13 +357,14 @@ def main():
         args.batch = True
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    if any(out.iterdir()):
+        raise ValueError("Select a new output directory for UE")
     if os.geteuid() == 0:
-        if any(out.iterdir()):
-            raise ValueError("Select a new output directory for UE")
         os.chown(out, 65534, 65534)
+    nonce = os.urandom(16).hex()
     bootstrap = out / "ue_bootstrap.py"
     bootstrap.write_text(
-        BOOTSTRAP.replace("DAEMON_PATH", repr(str(ROOT / "agentrender/backends/ue_daemon.py")))
+        BOOTSTRAP.replace("RUN_NONCE", repr(nonce)).replace("DAEMON_PATH", repr(str(ROOT / "agentrender/backends/ue_daemon.py")))
     )
     project = args.project.resolve() if args.project else BASE / "projects/OfficialArchvis/OfficialArchvis.uproject"
     rows = []
@@ -379,6 +415,7 @@ def main():
     proc = None
     log = None
     cli = AgentRenderClient(port=args.port, timeout=180)
+    owned = False
     try:
         log = (out / "stdout.log").open("w")
         proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -395,7 +432,23 @@ def main():
             time.sleep(0.5)
         else:
             raise RuntimeError("Editor startup timeout (900s)")
+        identity = call({"op": "benchmark_identity"})
+        if identity.get("nonce") != nonce:
+            raise RuntimeError("Port already in use by another editor")
+        owned = True
         meta["ping"] = ping
+        meta["protocol"] = protocol
+        if args.independent:
+            paths = [Path(name).resolve(strict=True) for name in identity["modules"]]
+            if len(paths) != 2 or len({p.name for p in paths}) != 2:
+                raise RuntimeError(f"Expected one loaded CUDA library and one UE plugin: {paths}")
+            meta["modules"] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
+            if env.get("AR_CUDA_LIB") and Path(env["AR_CUDA_LIB"]).resolve() not in paths:
+                raise RuntimeError("Unexpected CUDA library")
+            if args.audit:
+                expected = project.parent/"Plugins/AgentRenderUE5/Binaries/Linux/libUnrealEditor-AgentRenderUE5.so"
+                if expected.resolve(strict=True) not in paths:
+                    raise RuntimeError("Unexpected UE plugin")
         if not ping.get("cpp_zerocopy") or ping.get("accelerator") != "cuda":
             raise RuntimeError(str(ping))
         print("READY", ping, flush=True)
@@ -413,10 +466,13 @@ def main():
             map_name = Path(map_path).name
             if mi:
                 call({"op": "load_scene", "path": map_path})
-            camera = call({"op": "benchmark_camera"})
+            camera = call({"op": "benchmark_camera", "archvis": args.maps[mi],
+                           "reference_camera": replay.get(map_name)})
             meta[map_name] = dict(camera=camera, ping=cli.ping())
             if meta[map_name]["ping"]["world"] != map_name:
                 raise RuntimeError("Unexpected loaded world")
+            if replay and mi == len(maps) - 1:
+                compare_setups(reference, meta)
             print(map_name, camera, flush=True)
             time.sleep(2)
             if args.vulkan:
@@ -442,6 +498,12 @@ def main():
                 pairs = json.loads(transfer.read_text()) if mi else []
                 pairs.extend(benchmark_transfer(call, camera, map_name, args.repeats // 2))
                 transfer.write_text(json.dumps(pairs, indent=1))
+            if args.audit:
+                call(dict(op="warm_profile", det=False))
+                pairs = benchmark_transfer(call, camera, map_name, args.repeats // 2)
+                transfer = out/"transfer.json"
+                previous = json.loads(transfer.read_text()) if mi else []
+                transfer.write_text(json.dumps(previous + pairs, indent=1))
             if args.independent or args.vulkan:
                 trials = out/"independent.json"
                 controls = json.loads(trials.read_text()) if args.vulkan and mi else []
@@ -449,7 +511,8 @@ def main():
                 for profile, det in (("native", False), ("strict", True)):
                     call(dict(op="warm_profile", det=det, pin_static=args.pin_static))
                     for i in range(repeats + 2):
-                        order = ("base", "opt", "repeat") if not i % 2 else ("opt", "base", "repeat")
+                        # Anchor in the middle. Each comparison spans one request boundary.
+                        order = ("repeat", "base", "opt") if not i % 2 else ("opt", "base", "repeat")
                         row = dict(scene=map_name, profile=profile, i=i, order=order, pin_static=args.pin_static)
                         for key in order:
                             mode = "ue_baseline" if key != "opt" else "cycles_opt"
@@ -457,7 +520,10 @@ def main():
                             req = render(mode, f"{map_name}_{profile}_{i}_{key}.png", quality=q, det=det)
                             start = time.perf_counter()
                             response = call(req)
-                            row[key] = dict(ms=1000 * (time.perf_counter() - start), resp=response)
+                            row[key] = dict(ms=1000 * (time.perf_counter() - start), resp=response,
+                                            started_ns=int(start * 1e9))
+                            if Path(response["path"]).resolve(strict=True) != out/req["out"]:
+                                raise RuntimeError("Unexpected output path")
                         if i >= 2:
                             if args.vulkan:
                                 controls.append(row)
@@ -564,7 +630,10 @@ def main():
     finally:
         if proc:
             try:
-                cli.shutdown()
+                if owned:
+                    cli.shutdown()
+                elif proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGTERM)
                 proc.wait(timeout=30)
             except Exception:
                 if proc.poll() is None:

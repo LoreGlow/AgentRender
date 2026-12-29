@@ -8,9 +8,9 @@
 
 [First render](#first-render) · [Unreal Engine](#unreal-engine) · [Connect an agent](#connect-an-agent) · [Performance](#performance) · [Local builds](docs/LOCAL_BUILDS.md)
 
-> **5.3.0-alpha.2 · Linux + NVIDIA preview**
+> **5.3.0-alpha.3 · Linux + NVIDIA development snapshot, unreleased**
 >
-> Blender and UE can use your installed editors. Engine changes are optional. UE's PNG export passed the same-frame checks, but independent UE renders still fail all three quality targets. [Results and limits](docs/RELEASE_5_3_ALPHA_2.md)
+> Use your installed editors. UE's same-frame PNG export passed pixel checks. Independent rerenders still block release. [Current validation](docs/VALIDATION.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
 ## Pick the right operation
 
@@ -37,6 +37,7 @@ python -m pip install -e '.[metrics]'
 export AR_BLENDER_BIN=/path/to/blender
 agentrender setup --auto --check
 agentrender setup --auto
+agentrender doctor --require blender cuda
 ```
 
 Run this Python example from the repository root with port 19912 free. It uses the included daylight scene and writes `agentrender_outputs/first.png`. A successful NVIDIA setup reports `accelerator` as `cuda`.
@@ -104,6 +105,8 @@ Other targets include `claude-code`, `openai`, `anthropic` and `gemini`. To let 
 
 ## Performance
 
+The figures below are the historical alpha.2 comparison. See [current validation](docs/VALIDATION.md) for new runs, game observation and failures.
+
 ### Blender · independent full renders
 
 **1× is official Blender 4.5.3 running Cycles OptiX without AgentRender**, with Persistent Data off. Within each tier, native Blender, [alpha.1](https://github.com/LoreGlow/AgentRender/commit/96802b86f071f555987c7241845efa40beca4b42) and alpha.2 use the same GPU, CPU thread count, resolution and sample budget. Each bar shows native time divided by that version's time. Longer bars mean faster renders.
@@ -141,7 +144,7 @@ All three paths exported the same 36 captured frames from two Archvis interiors.
   title   = {AgentRender},
   author  = {{LoreGlow and Contributors}},
   year    = {2026},
-  version = {5.3.0a2},
+  version = {5.3.0a3},
   url     = {https://github.com/LoreGlow/AgentRender}
 }
 ```

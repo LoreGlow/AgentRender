@@ -3,32 +3,46 @@ import argparse
 import hashlib
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import tarfile
 import zipfile
 
 
 def inspect(path):
     files = []
+    root = Path(__file__).resolve().parents[1]
+    native = {"agentrender/native/"+s for s in (
+        "agentrender_cuda.cu", "fast_png.h", "build_cuda.sh",
+        "agentrender_metal.mm", "kernels.metal", "build_metal.sh")}
+    sources = {p.relative_to(root).as_posix() for p in (root/"agentrender").rglob("*.py")} | native
+
+    def check(name, read):
+        if name in files:
+            raise ValueError(f"Duplicate file {name}")
+        files.append(name)
+        if name in sources and (root/name).read_bytes() != read():
+            raise ValueError(f"Stale SDK source {name}")
     if path.suffix == ".whl":
         with zipfile.ZipFile(path) as z:
-            files = z.namelist()
+            for entry in z.infolist():
+                if stat.S_ISLNK(entry.external_attr >> 16):
+                    raise ValueError(f"Unexpected link {entry.filename}")
+                check(entry.filename, lambda: z.read(entry))
     else:
         with tarfile.open(path) as archive:
             for item in archive:
+                if (item.name.split("/")[0] != path.name[:-7] or ".." in PurePosixPath(item.name).parts):
+                    raise ValueError(f"Invalid source directory {item.name}")
                 if item.isdir():
                     continue
                 if not item.isfile() or "/" not in item.name:
                     raise ValueError(f"Unexpected archive entry {item.name}")
-                files.append(item.name.split("/", 1)[1])
+                check(item.name.split("/", 1)[1], lambda: archive.extractfile(item).read())
     for name in files:
         p = PurePosixPath(name)
         if p.is_absolute() or ".." in p.parts:
             raise ValueError(name)
-        if re.fullmatch(r"agentrender/[a-zA-Z0-9_/]+\.py", name):
-            continue
-        if name in {"agentrender/native/"+s for s in (
-                "agentrender_cuda.cu", "fast_png.h", "build_cuda.sh",
-                "agentrender_metal.mm", "kernels.metal", "build_metal.sh")}:
+        if name in sources:
             continue
         if re.fullmatch(r"agentrender[^/]*\.(dist-info|egg-info)/(licenses/)?[A-Za-z0-9_-]+(\.txt)?", name):
             continue
@@ -37,10 +51,9 @@ def inspect(path):
                                        or re.fullmatch(r"tests/test_\w+\.py", name)):
             continue
         raise ValueError(f"Unapproved SDK file {name}")
-    for required in ("agentrender/build_pipeline.py", "agentrender/build_recipes.py", "agentrender/vulkan_build.py",
-                     "agentrender/native/build_cuda.sh", "agentrender/native/agentrender_cuda.cu"):
-        if required not in files:
-            raise ValueError(f"Missing {required}")
+    missing = sources.difference(files)
+    if missing:
+        raise ValueError(f"Missing SDK files {sorted(missing)}")
 
 
 if __name__ == "__main__":
