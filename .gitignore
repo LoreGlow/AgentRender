@@ -58,3 +58,10 @@ benchmark_suite/v6_ai_native_results/route1_adaptive_full/
 !benchmark_suite/v4_audited_results/v4_audit_report.md
 !benchmark_suite/v5_ue5_audited_results/ue5_audit_results.json
 !benchmark_suite/v5_ue5_audited_results/ue5_v52_audited_results.json
+
+# Locally built NVIDIA native backend
+agentrender/native/libagentrender_cuda.so
+agentrender/native/.cuda_build_*.so
+ue5_plugin/*/Binaries/
+ue5_plugin/*/Intermediate/
+ue5_plugin/*/Saved/

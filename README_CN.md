@@ -13,11 +13,19 @@
 [![Blender 4.5](https://img.shields.io/badge/Blender-4.5%20LTS-E87D0D.svg)](agentrender/backends/blender_daemon.py)
 [![Unreal Engine 5.9](https://img.shields.io/badge/Unreal%20Engine-5.9%20C%2B%2B%20RHI-313131.svg)](ue5_plugin/AgentRenderUE5)
 [![Pluggable Accelerators](https://img.shields.io/badge/Accelerators-Metal%20%7C%20CUDA%20%7C%20CPU-38BDF8.svg)](agentrender/accelerators/)
-[![Tests](https://img.shields.io/badge/Tests-25%2F25%20Passing-10B981.svg)](tests/)
+[![Linux NVIDIA alpha](https://img.shields.io/badge/Linux%20NVIDIA-v5.3.0--alpha.1-orange)](docs/RELEASE_5_3_ALPHA_1.md)
 
 [1. 宣传视频](#-1-宣传视频) • [2. 项目简介](#-2-项目简介) • [3. Benchmark 简介](#-3-agentrender-bench-v10-评测基准) • [4. 基准表现](#-4-在-agentrender-bench-v10-上的实测表现) • [5. 我们做了什么](#-5-我们做了什么) • [6. 使用、联系与引用](#-6-快速上手欢迎联系与引用)
 
 </div>
+
+### Linux + NVIDIA 预发布版 · v5.3.0-alpha.1
+
+支持 Blender 4.5.3 Cycles OptiX、CUDA 图像处理和 UE 5.9 Vulkan 游戏画面采集。新增批量空间检查、曝光对比和低延迟采集。三款 UE 模板实测客户端取图延迟中位数为 6.74–7.72 ms。Blender 1080p 全帧 strict 通过 12/18，relaxed 平均慢 4.9%。切档复用默认关闭。
+
+[安装步骤](docs/LINUX_NVIDIA.md) · [游戏及 AI 接口](docs/AI_FEEDBACK_LINUX.md) · [三档对照与已知问题](docs/RELEASE_5_3_ALPHA_1.md)
+
+以下展示与 AgentRender-Bench v1.0 数据采用原有 Apple M5 测试环境。
 
 ---
 
@@ -148,7 +156,7 @@ python3 benchmark_suite/agentrender_bench.py --profile full
 AgentRender 由 **6 大底层系统与算法创新** 组成：
 
 1. **可插拔硬件加速架构与原生 C++/NEON/AVX2 管线**
-   - 完整解耦的硬件插件层（[`agentrender/accelerators/`](agentrender/accelerators/)）：统一抽象 `MetalAccelerator`、`CUDAAccelerator` 扩展接口与零 PIL 依赖的纯标准库/NumPy `CPUFallbackAccelerator`（Blender 4.5 与 UE 5.9 双端 `AGENTRENDER_ACCEL=cpu` 实机验证通过）。
+   - 完整解耦的硬件插件层（[`agentrender/accelerators/`](agentrender/accelerators/)）：统一抽象 `MetalAccelerator`、`CUDAAcceleratorPlugin`与零 PIL 依赖的纯标准库/NumPy `CPUFallbackAccelerator`（Blender 4.5 与 UE 5.9 双端 `AGENTRENDER_ACCEL=cpu` 实机验证通过）。
    - 自研 UE 5.9 原生 C++ 插件（[`AgentRenderBPLibrary.cpp`](ue5_plugin/AgentRenderUE5/Source/AgentRenderUE5/Private/AgentRenderBPLibrary.cpp)）：零中间拷贝 `FRHIGPUTextureReadback` + **ARM64 NEON / x86_64 AVX2 / SSSE3** 并行通道重排 + `SetUnthrottledOffscreenMode()` + 长连接 `TCP_NODELAY` 与 `0.24 ms` 内核条件变量请求合并。
    - 自研原生动态库（[`agentrender_metal.mm`](agentrender/native/agentrender_metal.mm)）：`0.045–0.47 ms` 原地 CPU/GCD ROI 合成、10 核并行无损 RGB24 PNG 编码（1080p `~9 ms`）、10 核 NEON 可分离 Lanczos3 直写 POSIX SHM（`1.49 ms`）及平台无关 `ar_accel_*` C ABI。
 2. **独立常驻 ROI 池与对象/阴影分离式非对称子视锥**
@@ -227,17 +235,11 @@ agentrender http --port 8080 --daemon-port 9912
 agentrender schema --format openai    # 支持: openai | anthropic | gemini | mcp
 ```
 
-### 路线图与 TODO（全平台与 NVIDIA RTX 满血适配）
+### 后续工作
 
-> **当前已验证平台**：完整原生硬件加速层（Metal 3.1 硬件光追预览 + GPU ROI 合成 + 8 核并行 PNG + UE5 ARM64 NEON C++ 插件）已在 **macOS Apple Silicon (M5)** + **Blender 4.5 LTS** + **Unreal Engine 5.9** 上完成真机验证。所有核心算法层（Strict ROI、阴影锥分离多 Tile、全帧自适应采样、线性重打光、HDR+景深后期、4K FocusCrop、BatchVariants、零像素 3D 语义校验）均跨平台通用，且 Blender 端已内置 `OPTIX / CUDA / HIP / ONEAPI` 自动选卡。
-
-- [ ] **Linux / Windows 基础跨平台兼容**：将共享内存统一迁至 Python 标准库 `multiprocessing.shared_memory`，补齐 Windows/Linux 下 Blender 与 UE5 路径自动探测，并完成 Linux 无头服务器 Vulkan/EGL（`-RenderOffScreen`）真机验证。
-- [ ] **NVIDIA RTX 原生加速层（`CUDA` / `OptiX` + `x86_64 AVX2`）**：
-  - [ ] 补齐 C++/CUDA + AVX2 高速 ROI 合成与 SIMD PNG 编码器（将 Win/Linux 1080p 存图+合成压至 `3–5 ms`，对齐 macOS Metal 动态库）。
-  - [ ] 在 NVIDIA RTX 显卡上自动切换 **OptiX GPU 降噪**（替代 CPU OIDN），并补齐 **OptiX / EEVEE-Next** `<5 ms` 构图预览后端。
-  - [ ] 为 `ue5_plugin/AgentRenderUE5` 增加 `x86_64 AVX2` 向量化回读分支及 Windows `.dll` / Linux `.so` 一键构建脚本（兼容 UE 5.3–5.9+）。
-  - [ ] 补齐 RTX 4090 / 5090 / A100 上的 UE 5 DX12/Vulkan + NVIDIA DLSS / Ray Reconstruction 实测基准。
-- [ ] **渐进式早停 VLM 流式渲染 & 多卡集群调度路由**。
+- 验证更多显卡、驱动、Windows 构建及打包游戏的运行表现。
+- 提高跨进程 strict 一致性，扩大局部重绘可安全使用的范围。
+- 测试多卡调度、视频编码和 AI 操作到画面反馈的完整延迟。
 
 ### 欢迎使用、共建与联系
 

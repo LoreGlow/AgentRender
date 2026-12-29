@@ -115,9 +115,9 @@ class TestAgentRenderV4Audited(unittest.TestCase):
     def test_mcp_tool_registry_and_protocol_resilience(self):
         names = {t["name"] for t in TOOLS}
         expected = {
-            "inspect_scene", "load_scene", "verify_spatial", "transform_object",
+            "inspect_scene", "load_scene", "verify_spatial", "verify_spatial_many", "transform_object", "transform_many",
             "move_object", "set_material", "set_camera", "set_light",
-            "compact_scene", "render_auto", "render_hd_still", "render_video",
+            "compact_scene", "render_auto", "render_hd_still", "render_video", "render_exposures",
         }
         self.assertEqual(names, expected)
 
@@ -141,7 +141,7 @@ class TestAgentRenderV4Audited(unittest.TestCase):
         oa = get_openai_tools()
         an = get_anthropic_tools()
         ge = get_gemini_tools()
-        self.assertEqual(len(oa), 12)
+        self.assertEqual(len(oa), len(TOOLS))
         self.assertEqual(oa[0]["type"], "function")
         self.assertIn("input_schema", an[0])
         self.assertIn("parameters", ge[0])

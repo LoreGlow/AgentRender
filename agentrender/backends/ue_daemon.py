@@ -36,6 +36,7 @@ PKG_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 if PKG_ROOT not in sys.path:
     sys.path.insert(0, PKG_ROOT)
 
+from agentrender import __version__
 from agentrender.accelerators import RawRGBA8Buffer, get_accelerator
 
 _RawRGBA8Buffer = RawRGBA8Buffer
@@ -53,6 +54,8 @@ def _ensure_raw_rgba8(img) -> RawRGBA8Buffer:
 
 
 # Pluggable hardware accelerator (respects AGENTRENDER_ACCEL=auto|metal|cuda|cpu — ZERO hardcoded Metal!)
+from agentrender.ue_static import StaticCapture
+_STATIC_CAPTURE = StaticCapture()
 ACCEL = get_accelerator()
 METAL_ACC = ACCEL
 HAS_CPP_ZEROCOPY = hasattr(unreal, "AgentRenderBPLibrary")
@@ -245,7 +248,7 @@ def _set_deterministic_1px_cvars(enable: bool):
     w = _get_world()
     if enable:
         # Keep 100% HWRT Lumen GI & Reflections ENABLED; switch off stochastic TSR/VSM-SMRT blue-noise dithering
-        # so Mode 1 (`strict_1px`) achieves literal 0-pixel deterministic parity (`Tier1_Strict1px`)!
+        # Measure remaining stochastic error against a reference with the same controls.
         cmds = (
             "r.AntiAliasingMethod 0",
             "r.TemporalAA.Upsampling 0",
@@ -416,8 +419,8 @@ def _apply_calibrated_post_process(comp):
     else:
         pp.override_auto_exposure_min_brightness = True
         pp.override_auto_exposure_max_brightness = True
-        pp.auto_exposure_min_brightness = 1.0
-        pp.auto_exposure_max_brightness = 1.0
+        pp.auto_exposure_min_brightness = float(STATE.get("exposure_ev100", 1.0))
+        pp.auto_exposure_max_brightness = float(STATE.get("exposure_ev100", 1.0))
         pp.override_auto_exposure_bias = True
         pp.auto_exposure_bias = float(STATE.get("exposure_bias", -2.2))
     pp.override_bloom_intensity = True
@@ -881,13 +884,15 @@ def _capture_full_frame(w: int, h: int, out_path: str, quality_mode: str, output
         if HAS_CPP_ZEROCOPY:
             src_buf = _cpp_capture_to_rgba8(comp, rw, rh)
             # Direct zero-copy Lanczos3 output into live POSIX SHM view (0 Python alloc, 0 extra memmove!)
-            arr_u8 = ACCEL.lanczos3_upsample_rgba8(src_buf, write_path, w, h, sharpness=0.07, out_buf=shm_view)
+            ACCEL.lanczos3_upsample_rgba8(src_buf, write_path, w, h, sharpness=0.07, out_buf=shm_view)
+            arr_u8 = shm_view
         else:
             comp.capture_scene()
             tmp_name = f"_ue_nyq_{os.path.basename(out_path)}"
             tmp_path = os.path.join(SHM_DIR, tmp_name)
             unreal.RenderingLibrary.export_render_target(world, rt, SHM_DIR, tmp_name)
-            arr_u8 = ACCEL.lanczos3_upsample_file(tmp_path, write_path, w, h, sharpness=0.07, out_buf=shm_view)
+            ACCEL.lanczos3_upsample_file(tmp_path, write_path, w, h, sharpness=0.07, out_buf=shm_view)
+            arr_u8 = shm_view
             try:
                 os.remove(tmp_path)
             except OSError:
@@ -953,15 +958,211 @@ def _capture_full_frame(w: int, h: int, out_path: str, quality_mode: str, output
     return res_meta
 
 
+def _capture_views(req):
+    from agentrender.ue_views import validate_views, read_views
+
+    start = time.perf_counter()
+    w, h = req["w"], req["h"]
+    views = validate_views(req["views"], w, h)
+    if not HAS_CPP_ZEROCOPY:
+        raise RuntimeError("The UE readback plugin is required")
+    if _STATIC_CAPTURE.profile != "off":
+        raise RuntimeError("Disable static_capture before moving the camera")
+    _set_deterministic_1px_cvars(False)
+    # One simulation tick, separate full scene captures. Never reuse a still image.
+    STATE["still_cache"]["rgba8"] = None
+    STATE["global_dirty"] = True
+    size = w * h * 4 * len(views)
+    block = _ensure_shm_block(size)
+    data = (ctypes.c_uint8 * size).from_buffer(block.buf)
+    previous = STATE["cam_loc"], STATE["cam_rot"], STATE["fov_h_deg"]
+
+    def prepare(view):
+        STATE["cam_loc"], STATE["cam_rot"], STATE["fov_h_deg"] = view
+        return _get_or_create_full_capture(w, h, 0)
+
+    try:
+        read_views(unreal.AgentRenderBPLibrary, prepare, views, w, h, ctypes.addressof(data))
+    finally:
+        prepare(previous)
+    STATE["shm_rev"] += 1
+    return dict(ok=True, mode="view_batch", res=f"{w}x{h}", bytes=size, frames=len(views),
+                output_format="shm", shm_name=block.name, shm_rev=STATE["shm_rev"],
+                ms=(time.perf_counter() - start) * 1000)
+
+
+def _capture_static_batch(req):
+    """Four distinct captures, two readback slots. No frame selection or re-use."""
+    t0 = time.perf_counter()
+    w, h = int(req.get("w",1920)), int(req.get("h",1080))
+    if not (0 < w <= 4096 and 0 < h <= 4096 and w*h <= 4096*2160):
+        raise ValueError("Invalid batch dimensions")
+    if not HAS_CPP_ZEROCOPY or _STATIC_CAPTURE.profile == "off":
+        raise RuntimeError("Enable static capture with the UE plugin first")
+    strict = req.get("tier") == "strict"
+    if req.get("tier") not in ("strict","balanced","relaxed"):
+        raise ValueError("Invalid capture tier")
+    _set_deterministic_1px_cvars(strict)
+    comp = _get_or_create_full_capture(w, h, 3 if strict else 0)
+    size = w*h*4
+    STATE["still_cache"]["rgba8"] = None
+    STATE["global_dirty"] = True
+    block = _ensure_shm_block(4*size)
+    buffer = (ctypes.c_uint8 * (4*size)).from_buffer(block.buf)
+    ptr = ctypes.addressof(buffer)
+    plugin = unreal.AgentRenderBPLibrary
+    readback = req.get("readback", "dual")
+    if readback == "sync":
+        for index in range(4):
+            if not plugin.capture_and_read_to_ptr(comp, ptr + index * size, size, True):
+                raise RuntimeError("Synchronous GPU batch readback failed")
+    elif readback == "dual":
+        for pair in (0, 2):
+            for slot in (0,1):
+                if not plugin.enqueue_capture_and_copy(comp, slot):
+                    raise RuntimeError("Failed to enqueue independent GPU capture")
+            for slot in (0,1):
+                if not plugin.resolve_readback_to_ptr(slot,w,h,ptr+(pair+slot)*size,size,True):
+                    raise RuntimeError("GPU batch readback failed")
+    else:
+        raise ValueError("Expected dual or sync readback")
+    STATE["shm_rev"] += 1
+    return dict(ok=True,mode="static_batch",readback=readback,frames=4,res=f"{w}x{h}",
+                bytes=size*4,shm_rev=STATE["shm_rev"],shm_name=block.name,
+                output_format="shm",ms=(time.perf_counter()-t0)*1000)
+
+
+def _apply_transform(a, req):
+    loc = a.get_actor_location()
+    if req["op"] == "transform" and req.get("location") is not None:
+        nl = req["location"]
+        a.set_actor_location(unreal.Vector(float(nl[0]), float(nl[1]), float(nl[2])), False, False)
+    else:
+        a.set_actor_location(
+            unreal.Vector(
+                float(loc.x) + float(req.get("dx", 0.0)),
+                float(loc.y) + float(req.get("dy", 0.0)),
+                float(loc.z) + float(req.get("dz", 0.0)),
+            ),
+            False,
+            False,
+        )
+    if req["op"] == "transform":
+        if req.get("rotation_deg") is not None:
+            r = req["rotation_deg"]
+            a.set_actor_rotation(unreal.Rotator(float(r[0]), float(r[1]), float(r[2])), False)
+        if req.get("scale") is not None:
+            sc = req["scale"]
+            a.set_actor_scale3d(unreal.Vector(float(sc[0]), float(sc[1]), float(sc[2])))
+
+
+
+def _needs_pre_edit_roi(name):
+    # Only valid still bases consume pre-edit projections. Dirty flags and
+    # revision tracking still run even when expensive ray casts can be skipped.
+    base = STATE["still_cache"]
+    return (not STATE["global_dirty"] and name not in STATE["dirty_pre_rois"]
+            and (base["rgba8"] is not None or base.get("rgba_f32") is not None))
+
+
+def _verify_one(req, t0):
+    target = req["obj"]
+    support = req.get("support")
+    a = _find_actor_by_name(target)
+    if not a:
+        return {"ok": False, "error": f"UE Actor not found: {target}"}
+    tb = _get_actor_bbox_dict(a)
+    ctr = [(tb["min"][k] + tb["max"][k]) * 0.5 for k in range(3)]
+    proj = _world_point_to_uvz(ctr, 1920, 1080)
+    in_frame = bool(proj and 0.0 <= proj[0] <= 1.0 and 0.0 <= proj[1] <= 1.0)
+    ndc = [round(proj[0], 4), round(proj[1], 4), round(proj[2], 2)] if proj else [0.0, 0.0, -1.0]
+
+    # True UE5 3D Line Trace Occlusion Check
+    is_occluded = False
+    occluder = None
+    eye = STATE["cam_loc"]
+    hit = unreal.SystemLibrary.line_trace_single(
+        _get_world(),
+        unreal.Vector(*eye),
+        unreal.Vector(*ctr),
+        unreal.TraceTypeQuery.TRACE_TYPE_QUERY1,
+        False,
+        [STATE["cap_actor"]],
+        unreal.DrawDebugTrace.NONE,
+        True,
+    )
+    if hit:
+        hit_actor = hit.to_tuple()[9] if hasattr(hit, "to_tuple") and len(hit.to_tuple()) > 9 else None
+        if hit_actor is not None and hit_actor.get_actor_label() != a.get_actor_label():
+            is_occluded = True
+            occluder = hit_actor.get_actor_label()
+
+    gap_z = None
+    xy_overlap = None
+    if support:
+        sa = _find_actor_by_name(support)
+        if sa:
+            sb = _get_actor_bbox_dict(sa)
+            gap_z = round(tb["min"][2] - sb["max"][2], 4)
+            xy_overlap = (
+                tb["max"][0] >= sb["min"][0] and tb["min"][0] <= sb["max"][0]
+                and tb["max"][1] >= sb["min"][1] and tb["min"][1] <= sb["max"][1]
+            )
+    return {
+        "ok": True,
+        "layer": "semantic_verify",
+        "backend": "unreal_engine_5.9",
+        "obj": target,
+        "bbox": tb,
+        "ndc": ndc,
+        "in_frame": in_frame,
+        "is_occluded": is_occluded,
+        "occluder": occluder,
+        "gap_z_to_support": gap_z,
+        "xy_overlaps_support": xy_overlap,
+        "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
 def handle_request(req: dict) -> dict:
     t0 = time.perf_counter()
     op = req.get("op")
     _ensure_capture_rig()
 
+    if op == "view_batch":
+        return _capture_views(req)
+    if op == "static_batch":
+        return _capture_static_batch(req)
+    if op == "static_capture":
+        if req.get("profile", "off") not in ("fixed", "static", "off"):
+            raise ValueError("Invalid static capture profile")
+        if req.get("tier", "balanced") not in ("strict", "balanced", "relaxed"):
+            raise ValueError("Invalid capture tier")
+        warm = int(req.get("warmup",0))
+        if not 0 <= warm <= 128:
+            raise ValueError("Expected 0..128 warmup captures")
+        if warm:
+            _STATIC_CAPTURE.configure(unreal.SystemLibrary, _get_world(), "off")
+            strict = req.get("tier") == "strict"
+            w, h = int(req.get("w",1920)), int(req.get("h",1080))
+            if not (0 < w <= 4096 and 0 < h <= 4096 and w*h <= 4096*2160):
+                raise ValueError("Invalid warmup dimensions")
+            _set_deterministic_1px_cvars(strict)
+            comp = _get_or_create_full_capture(w,h,3 if strict else 0)
+            for _ in range(warm):
+                if not unreal.AgentRenderBPLibrary.capture_scene_and_wait(comp):
+                    raise RuntimeError("Warmup failed")
+        if req.get("profile","off") == "off":
+            _set_deterministic_1px_cvars(False)
+        _STATIC_CAPTURE.configure(unreal.SystemLibrary, _get_world(), req.get("profile","off"))
+        return {"ok": True, "profile": _STATIC_CAPTURE.profile}
+    if _STATIC_CAPTURE.profile != "off" and op not in ("render", "ping", "inspect_scene", "semantic_verify", "verify_spatial_many"):
+        _STATIC_CAPTURE.configure(unreal.SystemLibrary, _get_world(), "off")
+        _set_deterministic_1px_cvars(False)
     if op == "ping":
         return {
             "ok": True,
-            "version": "5.2.0",
+            "version": __version__,
             "backend": "unreal_engine_5.9",
             "world": _get_world().get_name(),
             "objects": len(_get_actor_sub().get_all_level_actors()),
@@ -1011,63 +1212,37 @@ def handle_request(req: dict) -> dict:
             "ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
-    if op == "semantic_verify":
-        target = req["obj"]
-        support = req.get("support")
-        a = _find_actor_by_name(target)
-        if not a:
-            return {"ok": False, "error": f"UE Actor not found: {target}"}
-        tb = _get_actor_bbox_dict(a)
-        ctr = [(tb["min"][k] + tb["max"][k]) * 0.5 for k in range(3)]
-        proj = _world_point_to_uvz(ctr, 1920, 1080)
-        in_frame = bool(proj and 0.0 <= proj[0] <= 1.0 and 0.0 <= proj[1] <= 1.0)
-        ndc = [round(proj[0], 4), round(proj[1], 4), round(proj[2], 2)] if proj else [0.0, 0.0, -1.0]
+    if op in ("semantic_verify", "verify_spatial_many"):
+        from agentrender.layout import validate_checks
+        batch = op == "verify_spatial_many"
+        queries = validate_checks(req.get("checks")) if batch else [req]
+        results = [_verify_one(q, time.perf_counter()) for q in queries]
+        if not batch:
+            results[0]["ms"] = round((time.perf_counter() - t0) * 1000, 2)
+            return results[0]
+        return {"ok": all(r["ok"] for r in results), "results": results,
+                "ms": round((time.perf_counter() - t0) * 1000, 3)}
 
-        # True UE5 3D Line Trace Occlusion Check
-        is_occluded = False
-        occluder = None
-        eye = STATE["cam_loc"]
-        hit = unreal.SystemLibrary.line_trace_single(
-            _get_world(),
-            unreal.Vector(*eye),
-            unreal.Vector(*ctr),
-            unreal.TraceTypeQuery.TRACE_TYPE_QUERY1,
-            False,
-            [STATE["cap_actor"]],
-            unreal.DrawDebugTrace.NONE,
-            True,
-        )
-        if hit:
-            hit_actor = hit.to_tuple()[9] if hasattr(hit, "to_tuple") and len(hit.to_tuple()) > 9 else None
-            if hit_actor is not None and hit_actor.get_actor_label() != a.get_actor_label():
-                is_occluded = True
-                occluder = hit_actor.get_actor_label()
-
-        gap_z = None
-        xy_overlap = None
-        if support:
-            sa = _find_actor_by_name(support)
-            if sa:
-                sb = _get_actor_bbox_dict(sa)
-                gap_z = round(tb["min"][2] - sb["max"][2], 4)
-                xy_overlap = (
-                    tb["max"][0] >= sb["min"][0] and tb["min"][0] <= sb["max"][0]
-                    and tb["max"][1] >= sb["min"][1] and tb["min"][1] <= sb["max"][1]
-                )
-        return {
-            "ok": True,
-            "layer": "semantic_verify",
-            "backend": "unreal_engine_5.9",
-            "obj": target,
-            "bbox": tb,
-            "ndc": ndc,
-            "in_frame": in_frame,
-            "is_occluded": is_occluded,
-            "occluder": occluder,
-            "gap_z_to_support": gap_z,
-            "xy_overlaps_support": xy_overlap,
-            "ms": round((time.perf_counter() - t0) * 1000.0, 2),
-        }
+    if op == "transform_many":
+        from agentrender.layout import validate_transforms
+        edits = validate_transforms(req.get("edits"))
+        names = dict.fromkeys(edit["obj"] for edit in edits)
+        _invalidate_actor_cache()
+        actors = {name: _find_actor_by_name(name) for name in names}
+        for name, actor in actors.items():
+            if actor is None:
+                return {"ok": False, "error": f"UE actor not found: {name}"}
+        STATE["global_dirty"] = True
+        STATE["scene_rev"] += 1
+        STATE["dirty_objects"].update(names)
+        for actor in actors.values():
+            component = actor.get_component_by_class(unreal.StaticMeshComponent)
+            if component is not None:
+                component.set_mobility(unreal.ComponentMobility.MOVABLE)
+        for edit in edits:
+            _apply_transform(actors[edit["obj"]], dict(edit, op="transform"))
+        return {"ok": True, "applied": len(edits), "objects": len(names),
+                "full_refresh": True, "ms": round((time.perf_counter() - t0) * 1000, 3)}
 
     if op in ("move", "transform"):
         name = req["obj"]
@@ -1080,35 +1255,14 @@ def handle_request(req: dict) -> dict:
         if smc is not None:
             smc.set_mobility(unreal.ComponentMobility.MOVABLE)
 
-        if name not in STATE["dirty_pre_rois"]:
+        if _needs_pre_edit_roi(name):
             cw = STATE["still_cache"]["w"] or 1920
             ch = STATE["still_cache"]["h"] or 1080
             pb = _project_actor_roi(a, cw, ch, pad=0.028)
             if pb:
                 STATE["dirty_pre_rois"][name] = pb
 
-        loc = a.get_actor_location()
-        if op == "transform" and req.get("location") is not None:
-            nl = req["location"]
-            a.set_actor_location(unreal.Vector(float(nl[0]), float(nl[1]), float(nl[2])), False, False)
-        else:
-            a.set_actor_location(
-                unreal.Vector(
-                    float(loc.x) + float(req.get("dx", 0.0)),
-                    float(loc.y) + float(req.get("dy", 0.0)),
-                    float(loc.z) + float(req.get("dz", 0.0)),
-                ),
-                False,
-                False,
-            )
-        if op == "transform":
-            if req.get("rotation_deg") is not None:
-                r = req["rotation_deg"]
-                a.set_actor_rotation(unreal.Rotator(float(r[0]), float(r[1]), float(r[2])), False)
-            if req.get("scale") is not None:
-                sc = req["scale"]
-                a.set_actor_scale3d(unreal.Vector(float(sc[0]), float(sc[1]), float(sc[2])))
-
+        _apply_transform(a, req)
         if "Light" in a.get_class().get_name():
             STATE["global_dirty"] = True
         STATE["scene_rev"] += 1
@@ -1189,6 +1343,16 @@ def handle_request(req: dict) -> dict:
         use_pt = bool(req.get("path_tracing", False))
         pt_samples = int(req.get("pt_samples", 16))
         _set_path_tracing(_ensure_capture_rig().capture_component2d, use_pt, pt_samples)
+
+        if (mode in ("cycles_roi", "ue_roi") and ACCEL and ACCEL.name == "cuda"
+                and quality_mode not in ("fast_ai", "fast", "turbo")):
+            output_format = str(req.get("output_format", "png")).strip().lower()
+            meta = _capture_full_frame(w, h, out_path, quality_mode=quality_mode, output_format=output_format)
+            return {"ok": True, "mode": "cycles_opt", "quality_mode": quality_mode,
+                    "backend": "unreal_engine_5.9", "path": out_path, "res": f"{w}x{h}",
+                    "roi_promoted_to_full": True,
+                    "promotion_reason": "cuda_roi_spillover_not_supported", **meta,
+                    "ms": round((time.perf_counter() - t0) * 1000.0, 2)}
 
         if mode in ("workbench", "metal_rt", "ue_preview"):
             # Ultra-fast 480x270 Tier-2 Turbo preview upscaled via Metal Lanczos3 (~6-10 ms!)
@@ -1463,7 +1627,7 @@ def handle_request(req: dict) -> dict:
         smc = a.get_component_by_class(unreal.StaticMeshComponent)
         if smc is None:
             return {"ok": False, "error": f"Actor '{name}' has no StaticMeshComponent."}
-        if name not in STATE["dirty_pre_rois"]:
+        if _needs_pre_edit_roi(name):
             cw = STATE["still_cache"]["w"] or 1920
             ch = STATE["still_cache"]["h"] or 1080
             pb = _project_actor_roi(a, cw, ch, pad=0.028)
@@ -2072,7 +2236,7 @@ def _tcp_server_loop():
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((HOST, PORT))
     srv.listen(16)
-    unreal.log(f"[AgentRender:UE5 v5.5] Listening on {HOST}:{PORT} | Out={OUT_DIR} | Accel={ACCEL.name}({ACCEL.device_name})")
+    unreal.log(f"[AgentRender:UE5 v{__version__}] Listening on {HOST}:{PORT} | Out={OUT_DIR} | Accel={ACCEL.name}({ACCEL.device_name})")
     try:
         while not STATE["shutdown_requested"]:
             srv.settimeout(0.5)

@@ -1,6 +1,6 @@
-"""AgentRender v4.0: Audited AI-Native Multi-Tier & Apple Metal GPU Rendering Engine."""
+"""AgentRender client, rendering policies and AI tool integrations."""
 
-__version__ = "4.0.0"
+__version__ = "5.3.0a1"
 
 from .router import AgenticTierRouter, QualityMode, RenderDecision, RenderIntent, SceneSessionState, normalize_quality_mode
 from .client import AgentRenderClient

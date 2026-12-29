@@ -13,7 +13,7 @@ from typing import Optional
 def resolve_blender_bin(explicit: Optional[str] = None) -> str:
     if explicit:
         return explicit
-    env_bin = os.environ.get("AGENTRENDER_BLENDER_BIN") or os.environ.get("BLENDER_BIN")
+    env_bin = os.environ.get("AR_BLENDER_BIN") or os.environ.get("AGENTRENDER_BLENDER_BIN") or os.environ.get("BLENDER_BIN")
     if env_bin and os.path.isfile(env_bin):
         return env_bin
     which_bin = shutil.which("blender")
@@ -42,7 +42,7 @@ def resolve_blender_bin(explicit: Optional[str] = None) -> str:
 def resolve_ue_bin(explicit: Optional[str] = None) -> str:
     if explicit:
         return explicit
-    env_bin = os.environ.get("AGENTRENDER_UE_BIN") or os.environ.get("UE_EDITOR_BIN")
+    env_bin = os.environ.get("AR_UE_EDITOR_BIN") or os.environ.get("AGENTRENDER_UE_BIN") or os.environ.get("UE_EDITOR_BIN")
     if env_bin and os.path.isfile(env_bin):
         return env_bin
     if sys.platform == "darwin":

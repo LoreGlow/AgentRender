@@ -157,6 +157,8 @@ def compute_image_metrics(
     )
 
     out: Dict[str, Any] = {
+        "rgba_max_abs_err": float(np.max(np.abs(rgba_diff))),
+        "pixel_exact": bool(np.array_equal(rgba_a, rgba_b)),
         "psnr_db": _psnr_from_mse(mse_rgb),
         "rgba_psnr_db": _psnr_from_mse(mse_rgba),
         "ssim": round(sliding_ssim, 4),          # Standard 11x11 sliding-window SSIM!
@@ -229,7 +231,9 @@ def classify_quality_tier(m: Dict[str, Any]) -> str:
             and if changed_region present: changed_psnr_db >= 25.0).
       - `FAIL`: Below Tier 3 quality floor.
     """
-    max_err = m.get("max_abs_err")
+    max_err = m.get("rgba_max_abs_err")
+    if max_err is None and m.get("max_abs_err") is not None and m.get("alpha_max_err") is not None:
+        max_err = max(m["max_abs_err"], m["alpha_max_err"])
     psnr = m.get("psnr_db")
     ssim = m.get("ssim")
     mae = m.get("mae")
@@ -242,7 +246,8 @@ def classify_quality_tier(m: Dict[str, Any]) -> str:
     if chg and chg.get("pixels", 0) > 0:
         c_psnr = float(chg.get("psnr_db") or 0.0)
         c_ssim = float(chg.get("ssim") or 0.0)
-        c_mae = float(chg.get("mae") or 999.0)
+        # A perfect or rounded-to-zero change-region error is a valid measurement.
+        c_mae = float(chg["mae"]) if chg.get("mae") is not None else math.inf
         if c_psnr >= 35.0 and c_ssim >= 0.985 and c_mae <= 2.5 and float(psnr) >= 42.0 and float(ssim) >= 0.995:
             return "Tier2_NearLossless"
         if c_psnr >= 25.0 and float(psnr) >= 30.0 and float(ssim) >= 0.92:
@@ -299,3 +304,56 @@ def compute_sequence_temporal_metrics(ref_paths: List[str], test_paths: List[str
         "temporal_delta_psnr_db": round(float(np.mean(temporal_diff_psnrs)), 2) if temporal_diff_psnrs else None,
         "per_frame": per_frame,
     }
+
+
+QUALITY_TIERS = ("strict", "balanced", "relaxed")
+
+
+def evaluate_quality(metrics: Dict[str, Any], tier: str = "balanced") -> Dict[str, Any]:
+    """Evaluate 8-bit image fidelity; independent of Cycles strict/fast profiles.
+
+    strict: max absolute RGBA difference <= 1 (one code value on 8-bit output).
+    balanced: global SSIM >= .995, RGB PSNR >= 40 dB, RGB outliers >20
+      <= .0001; alpha max error <=1. Nonempty ROI regions require SSIM >=.99,
+      PSNR >=35 and outliers <=.001. Regional checks apply when supplied.
+    relaxed: historical global SSIM >=.99. Visible-edit validity is separate.
+    Missing/nonfinite required metrics are unmeasured, never a pass.
+    """
+    if tier not in QUALITY_TIERS:
+        raise ValueError(f"Unknown quality tier {tier!r}; choose {QUALITY_TIERS}")
+    checks = []
+
+    def check(name, value, operator, threshold):
+        valid = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        passed = ((value < threshold if operator == "<" else
+                   value <= threshold if operator == "<=" else value >= threshold)
+                  if valid else None)
+        checks.append({"metric": name, "value": value, "operator": operator,
+                       "threshold": threshold, "pass": passed})
+
+    if tier == "strict":
+        check("rgba_max_abs_err", metrics.get("rgba_max_abs_err"), "<=", 1)
+    else:
+        check("ssim", metrics.get("ssim"), ">=", .995 if tier == "balanced" else .99)
+        if tier == "balanced":
+            check("psnr_db", metrics.get("psnr_db"), ">=", 40)
+            check("pct_err_gt_20", metrics.get("pct_err_gt_20"), "<=", .0001)
+            check("alpha_max_err", metrics.get("alpha_max_err"), "<=", 1)
+            for name, region in metrics.get("regions", {}).items():
+                if region.get("pixels") == 0:
+                    continue
+                for metric, operator, threshold in [("ssim", ">=", .99),
+                        ("psnr_db", ">=", 35), ("pct_err_gt_20", "<=", .001)]:
+                    check(f"regions.{name}.{metric}", region.get(metric), operator, threshold)
+    failed = any(c["pass"] is False for c in checks)
+    missing = any(c["pass"] is None for c in checks)
+    status = "fail" if failed else "unmeasured" if missing else "pass"
+    return {"tier": tier, "status": status,
+            "pass": False if failed else None if missing else True,
+            "regional_checks_applied": tier == "balanced" and bool(metrics.get("regions")),
+            "checks": checks}
+
+
+def evaluate_quality_tiers(metrics: Dict[str, Any]) -> Dict[str, Any]:
+    """Report every tier, rather than silently changing rendering or its budget."""
+    return {tier: evaluate_quality(metrics, tier) for tier in QUALITY_TIERS}

@@ -322,6 +322,21 @@ bool UAgentRenderBPLibrary::CaptureAndReadToPtr(
     return ReadRenderTargetToPtr(CaptureComp->TextureTarget, OutRGBA8Ptr, MaxBytes, bForceOpaqueAlpha);
 }
 
+bool UAgentRenderBPLibrary::CaptureSceneAndWait(USceneCaptureComponent2D* CaptureComp)
+{
+    if (!CaptureComp || !CaptureComp->TextureTarget)
+    {
+        return false;
+    }
+    CaptureComp->CaptureScene();
+    ENQUEUE_RENDER_COMMAND(AR_CaptureWait)([](FRHICommandListImmediate& RHICmdList)
+    {
+        RHICmdList.SubmitAndBlockUntilGPUIdle();
+    });
+    FlushRenderingCommands();
+    return true;
+}
+
 bool UAgentRenderBPLibrary::EnqueueCaptureAndCopy(USceneCaptureComponent2D* CaptureComp, int32 SlotIndex)
 {
     if (!CaptureComp || !CaptureComp->TextureTarget)

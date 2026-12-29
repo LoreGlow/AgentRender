@@ -57,6 +57,10 @@ public:
         bool bForceOpaqueAlpha = true
     );
 
+    /** Captures one frame and waits for GPU completion, without reading or encoding it. */
+    UFUNCTION(BlueprintCallable, Category = "AgentRender")
+    static bool CaptureSceneAndWait(USceneCaptureComponent2D* CaptureComp);
+
     /**
      * Non-blocking RHI async pipeline stage 1:
      * Enqueues CaptureScene() + FRHIGPUTextureReadback::EnqueueCopy into ping-pong slot (0 or 1)

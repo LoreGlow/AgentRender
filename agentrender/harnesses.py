@@ -1,7 +1,7 @@
 """
 AgentRender v4.0 — Universal AI Harness & Multi-Protocol Tool Registry
 ======================================================================
-Hardened 12-Tool Specification & Dispatchers for:
+Hardened Multi-Tool Specification & Dispatchers for:
   1. MCP (Model Context Protocol, JSON-RPC 2.0 stdio & HTTP)
   2. OpenAI Function Calling / Responses API (`get_openai_tools()`)
   3. Anthropic Claude Tool Use (`get_anthropic_tools()`)
@@ -43,6 +43,19 @@ CANONICAL_TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "verify_spatial_many",
+        "description": "Check bounds, camera visibility, occlusion and optional support gaps for multiple objects in one scene snapshot. No render.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"checks": {
+                "type": "array", "minItems": 1, "maxItems": 512,
+                "items": {"type": "object", "required": ["obj"], "additionalProperties": False,
+                          "properties": {"obj": {"type": "string"}, "support": {"type": "string"}}},
+            }},
+            "required": ["checks"],
+        },
+    },
+    {
         "name": "verify_spatial",
         "description": "Zero-pixel (<0.6 ms) 3D raycast spatial grounding, support contact gap, AABB intersection, camera frustum corner ratio, and 3D raycast occlusion check.",
         "inputSchema": {
@@ -52,6 +65,26 @@ CANONICAL_TOOLS: List[Dict[str, Any]] = [
                 "support": {"type": "string", "description": "Optional supporting surface/pedestal object name"},
             },
             "required": ["obj"],
+        },
+    },
+    {
+        "name": "transform_many",
+        "description": "Apply 1–512 ordered transforms in one call before a full render. Use for layouts without intermediate observations. Prevalidated, no rollback on engine failure.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"edits": {
+                "type": "array", "minItems": 1, "maxItems": 512,
+                "items": {
+                    "type": "object", "required": ["obj"],
+                    "properties": {
+                        "obj": {"type": "string"},
+                        **{key: {"type": "number"} for key in ("dx", "dy", "dz")},
+                        **{key: {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+                           for key in ("location", "rotation_deg", "scale")},
+                    },
+                },
+            }},
+            "required": ["edits"],
         },
     },
     {
@@ -144,7 +177,7 @@ CANONICAL_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "render_auto",
-        "description": "Automatically route to the fastest valid tier (Semantic <0.6ms -> Apple Metal Hardware RT ~8ms -> Bucket-Quantized Dirty-ROI ~125ms -> Persistent GPU Cycles). Defaults to physically unbiased quality_mode='strict'; pass quality_mode='fast' for bounded-approximation speed.",
+        "description": "Route by intent to semantic checks, previews, cached-pixel ROI or persistent Cycles. Strict preserves the sampling and bounce profile; use full_frame_only=true to disable ROI pixel reuse and resolution scaling. Fast enables preview approximations.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -157,6 +190,9 @@ CANONICAL_TOOLS: List[Dict[str, Any]] = [
                     "enum": ["strict", "fast"],
                     "default": "strict",
                 },
+                "full_frame_only": {"type": "boolean", "default": False,
+                                    "description": "With strict quality, render the complete native-resolution frame without ROI pixel reuse."},
+                "output_format": {"type": "string", "enum": ["png", "shm", "memory"], "default": "png"},
                 "preview_backend": {
                     "type": "string",
                     "enum": ["metal_rt", "workbench"],
@@ -171,6 +207,22 @@ CANONICAL_TOOLS: List[Dict[str, Any]] = [
                 "out": {"type": "string"},
             },
             "required": ["intent"],
+        },
+    },
+    {
+        "name": "render_exposures",
+        "description": "Blender NVIDIA only. Render 1–8 display exposures of the current frame in one Cycles pass. Returns a local shared-memory descriptor for the RGBA8 batch.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "exposures": {"type": "array", "minItems": 1, "maxItems": 8,
+                              "items": {"type": "number", "minimum": -32, "maximum": 32}},
+                "tier": {"type": "string", "enum": ["strict", "balanced", "relaxed"]},
+                "w": {"type": "integer", "default": 1280},
+                "h": {"type": "integer", "default": 720},
+                "samples": {"type": "integer", "default": 16},
+            },
+            "required": ["exposures"],
         },
     },
     {
@@ -296,8 +348,12 @@ def dispatch_tool_call(cli: AgentRenderClient, name: str, args: Dict[str, Any], 
             auto_compact=bool(args.get("auto_compact", True)),
             auto_frame_camera=bool(args.get("auto_frame_camera", True)),
         )
+    if name == "verify_spatial_many":
+        return cli.verify_spatial_many(args["checks"])
     if name == "verify_spatial":
         return cli.verify_spatial(str(args["obj"]), support=args.get("support"))
+    if name == "transform_many":
+        return cli.transform_many(args["edits"])
     if name in ("move_object", "transform_object"):
         obj = str(args["obj"])
         if any(k in args and args[k] is not None for k in ("location", "rotation_deg", "scale")):
@@ -339,7 +395,13 @@ def dispatch_tool_call(cli: AgentRenderClient, name: str, args: Dict[str, Any], 
             support=args.get("support"),
             quality_mode=args.get("quality_mode"),
             preview_backend=str(args.get("preview_backend", "metal_rt")),
+            full_frame_only=args.get("full_frame_only", False),
+            output_format=str(args.get("output_format", "png")),
         )
+    if name == "render_exposures":
+        return cli.render_exposures(args["exposures"], tier=args.get("tier", "balanced"),
+                                    w=args.get("w", 1280), h=args.get("h", 720),
+                                    samples=args.get("samples", 16))
     if name == "render_hd_still":
         w = int(args.get("w", 1920))
         h = int(args.get("h", 1080))

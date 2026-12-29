@@ -13,11 +13,19 @@
 [![Blender 4.5](https://img.shields.io/badge/Blender-4.5%20LTS-E87D0D.svg)](agentrender/backends/blender_daemon.py)
 [![Unreal Engine 5.9](https://img.shields.io/badge/Unreal%20Engine-5.9%20C%2B%2B%20RHI-313131.svg)](ue5_plugin/AgentRenderUE5)
 [![Pluggable Accelerators](https://img.shields.io/badge/Accelerators-Metal%20%7C%20CUDA%20%7C%20CPU-38BDF8.svg)](agentrender/accelerators/)
-[![Tests](https://img.shields.io/badge/Tests-25%2F25%20Passing-10B981.svg)](tests/)
+[![Linux NVIDIA alpha](https://img.shields.io/badge/Linux%20NVIDIA-v5.3.0--alpha.1-orange)](docs/RELEASE_5_3_ALPHA_1.md)
 
 [1. Video](#-1-showcase-video) • [2. Overview](#-2-project-overview) • [3. Benchmark](#-3-agentrender-bench-v10) • [4. Results](#-4-performance-on-agentrender-bench-v10) • [5. What We Built](#-5-what-we-built) • [6. Use, Contact & Citation](#-6-quickstart-contact--citation)
 
 </div>
+
+### Linux + NVIDIA preview · v5.3.0-alpha.1
+
+Try Blender 4.5.3 Cycles OptiX, CUDA image operations and UE 5.9 Vulkan capture. This alpha adds batch spatial checks, exposure brackets and pipelined game readback. Median client image age across three game templates was 6.74–7.72 ms. Blender 1080p full-frame strict passed 12/18 pairs and relaxed took 4.9% longer on average. Cross-tier BVH reuse is opt-in.
+
+[Install on Linux](docs/LINUX_NVIDIA.md) · [Game and AI APIs](docs/AI_FEEDBACK_LINUX.md) · [Measured results and known issues](docs/RELEASE_5_3_ALPHA_1.md)
+
+The showcase and AgentRender-Bench v1.0 results below cover the earlier Apple M5 environment.
 
 ---
 
@@ -148,7 +156,7 @@ All numbers below are reproduced verbatim from [`AGENTRENDER_BENCH_REPORT.md`](b
 AgentRender is structured as a **6-part systems & algorithmic stack**:
 
 1. **Pluggable Hardware Accelerator Layer & Native C++/NEON/AVX2 Pipeline**
-   - Clean plugin architecture ([`agentrender/accelerators/`](agentrender/accelerators/)) decoupling hardware backends (`MetalAccelerator`, `CUDAAccelerator` stub, and zero-PIL pure-stdlib/NumPy `CPUFallbackAccelerator` live-verified on both Blender 4.5 & UE 5.9 under `AGENTRENDER_ACCEL=cpu`).
+   - Clean plugin architecture ([`agentrender/accelerators/`](agentrender/accelerators/)) decoupling hardware backends (`MetalAccelerator`, `CUDAAcceleratorPlugin`, and zero-PIL pure-stdlib/NumPy `CPUFallbackAccelerator` live-verified on both Blender 4.5 & UE 5.9 under `AGENTRENDER_ACCEL=cpu`).
    - Custom UE 5.9 C++ plugin ([`AgentRenderBPLibrary.cpp`](ue5_plugin/AgentRenderUE5/Source/AgentRenderUE5/Private/AgentRenderBPLibrary.cpp)) with zero-intermediate-copy `FRHIGPUTextureReadback` + **ARM64 NEON / x86_64 AVX2 / SSSE3** parallel BGRA→RGBA swizzle + `SetUnthrottledOffscreenMode()` + keep-alive TCP (`TCP_NODELAY`) & `0.24 ms` kernel condvar coalescing.
    - Native Metal/C++ library ([`agentrender_metal.mm`](agentrender/native/agentrender_metal.mm)) with `0.045–0.47 ms` in-place CPU/GCD ROI compositing, 10-core parallel lossless RGB24 PNG (`~9 ms @ 1080p`), 10-core NEON separable Lanczos3 writing directly into POSIX SHM (`1.49 ms`), and backend-neutral `ar_accel_*` C ABI exports.
 2. **Dedicated Persistent ROI Pool & Disjoint Shadow-Cone Sub-Frustums**
@@ -227,17 +235,11 @@ agentrender http --port 8080 --daemon-port 9912
 agentrender schema --format openai    # or: anthropic | gemini | mcp
 ```
 
-### Roadmap & TODO (Cross-Platform & NVIDIA RTX)
+### Roadmap
 
-> **Current Verified Hardware**: Full native acceleration (Metal 3.1 RT + GPU ROI Compositor + 8-core PNG + UE5 ARM64 NEON C++ Plugin) is verified on **macOS Apple Silicon (M5)** with **Blender 4.5 LTS** and **Unreal Engine 5.9**. All core algorithmic tiers (Strict ROI, Disjoint Shadow-Cone Tiles, Adaptive Full-Frame, Linear Relighting, HDR+DoF, FocusCrop, BatchVariants, 3D Semantic Gate) are cross-platform and auto-select `OPTIX / CUDA / HIP / ONEAPI` in Blender.
-
-- [ ] **Cross-Platform Transport & Discovery (Linux & Windows)**: Migrate POSIX SHM to Python `multiprocessing.shared_memory`, add auto-detection for Windows/Linux Blender & UE5 install paths, and validate Linux headless Vulkan/EGL (`-RenderOffScreen`) mode.
-- [ ] **NVIDIA RTX Native Accelerator (`CUDA` / `OptiX` + `x86_64 AVX2`)**:
-  - [ ] C++/CUDA + AVX2 fast ROI compositor & SIMD PNG encoder (`3–5 ms @ 1080p`, matching our macOS Metal dylib).
-  - [ ] Auto-select **NVIDIA OptiX GPU Denoiser** on RTX GPUs (replacing CPU OIDN) and add an **OptiX / EEVEE-Next** `<5 ms` framing preview backend.
-  - [ ] Add `x86_64 AVX2` swizzle path + cross-platform `.dll`/`.so` build scripts for `ue5_plugin/AgentRenderUE5` (UE 5.3–5.9+).
-  - [ ] UE 5 DX12/Vulkan + NVIDIA DLSS / Ray Reconstruction benchmark suite on RTX 4090 / 5090 / A100.
-- [ ] **Progressive Early-Exit VLM Streaming & Multi-GPU Render Farm Routing**.
+- Validate more GPUs, drivers, Windows builds and packaged games.
+- Improve strict reproducibility between processes and expand safe local edits.
+- Measure multi-GPU scheduling, video encoding and full action-to-observation latency.
 
 ### Welcome to Use, Contribute & Connect
 

@@ -51,7 +51,9 @@ PKG_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 if PKG_ROOT not in sys.path:
     sys.path.insert(0, PKG_ROOT)
 
+from agentrender import __version__
 from agentrender.accelerators import get_accelerator
+from agentrender.nvidia_profiles import EditProfile, auto_full_reason
 from agentrender.ai_native_ops import (
     MultiModalSHMPublisher,
     apply_linear_hdr_postprocess,
@@ -62,13 +64,15 @@ from agentrender.ai_native_ops import (
     reproject_frame_3d,
 )
 
-# Pluggable hardware accelerator (respects AGENTRENDER_ACCEL=auto|metal|cuda|cpu)
-try:
-    ACCEL = get_accelerator()
-    METAL_ACC = ACCEL
-except Exception:
-    ACCEL = None
-    METAL_ACC = None
+# Registry interface is authoritative; AR_NATIVE_BACKEND remains a legacy A/B alias.
+_native_choice = os.environ.get("AR_NATIVE_BACKEND", "auto").lower()
+if _native_choice not in ("auto", "metal", "nvidia", "none"):
+    raise ValueError("AR_NATIVE_BACKEND must be auto, metal, nvidia, or none")
+_preferred = {"metal": "metal", "nvidia": "cuda", "none": "cpu"}.get(_native_choice)
+ACCEL = get_accelerator(_preferred)
+IMAGE_ACC = ACCEL if ACCEL.available and ACCEL.fast_tga_io else None
+METAL_ACC = ACCEL if ACCEL.available and ACCEL.name == "metal" else None
+NVIDIA_ACC = ACCEL if ACCEL.available and ACCEL.name == "cuda" else None
 
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 HOST = "127.0.0.1"
@@ -121,6 +125,7 @@ STATE = {
     "video_cache": _empty_frame_cache(),
     "dirty_objects": set(),
     "dirty_pre_rois": {},
+    "pre_visibility": {},
     "global_dirty": True,
     "roi_bucket_size": (0, 0),   # Hysteresis bucket (bw_px, bh_px) for zero-reallocation Cycles OIDN reuse
     "static_bvh_locked": False,
@@ -264,10 +269,17 @@ def get_effective_cycles_telemetry(scene, quality_mode: str, internal_w: int, in
         "accelerator": ACCEL.name if ACCEL else "none",
         "metal_native_dylib": bool(ACCEL and ACCEL.available and ACCEL.name == "metal"),
         "metal_hw_rt": bool(ACCEL and ACCEL.available and ACCEL.supports_rt),
+        "image_backend": "metal" if IMAGE_ACC is METAL_ACC and IMAGE_ACC else ("nvidia_cuda" if IMAGE_ACC else "numpy"),
+        "nvidia_native": bool(NVIDIA_ACC and NVIDIA_ACC.available),
+        "native_backend_requested": _native_choice,
+        "native_backend_unavailable_reason": NVIDIA_ACC.unavailable_reason if NVIDIA_ACC and not NVIDIA_ACC.available else None,
         "cycles_device": str(getattr(c, "device", "UNKNOWN")),
         "use_persistent_data": bool(scene.render.use_persistent_data),
+        "bvh_type": str(getattr(c, "debug_bvh_type", "")),
         "use_denoising": bool(getattr(c, "use_denoising", False)),
         "denoising_use_gpu": bool(getattr(c, "denoising_use_gpu", False)),
+        "denoiser": str(getattr(c, "denoiser", "UNKNOWN")),
+        "nvidia_denoiser_requested": os.environ.get("AR_NVIDIA_DENOISER", "scene"),
         "compositor_device": str(getattr(scene.render, "compositor_device", "CPU")),
         "samples": int(c.samples),
         "adaptive_threshold": round(float(getattr(c, "adaptive_threshold", 0.0)), 5),
@@ -474,6 +486,15 @@ def solve_variance_equivalent_samples(requested_spp: int, has_glass: bool, exact
     return max(6, int(math.ceil(spp * ratio)))
 
 
+def configure_nvidia_denoiser(scene):
+    """Explicit process profile, applied equally to optimized and reference renders."""
+    choice = os.environ.get("AR_NVIDIA_DENOISER", "scene").lower()
+    if choice not in ("scene", "optix", "oidn"):
+        raise ValueError("AR_NVIDIA_DENOISER must be scene, optix, or oidn")
+    if sys.platform == "linux" and STATE["compute_device_type"] in ("OPTIX", "CUDA") and choice != "scene":
+        set_rna_if_changed(scene.cycles, "denoiser", "OPTIX" if choice == "optix" else "OPENIMAGEDENOISE")
+
+
 def configure_cycles_engine(scene, quality_mode: str = "strict", requested_samples: int = 16, adaptive_threshold=None, thin_roi: bool = False):
     """
     Configures Cycles cleanly with Zero-RNA-Dirty Idempotent Guards:
@@ -485,11 +506,10 @@ def configure_cycles_engine(scene, quality_mode: str = "strict", requested_sampl
         variance-equivalent samples + 70% ROI internal scale with Lanczos3 upsampling.
     """
     ensure_gpu_initialized()
+    configure_nvidia_denoiser(scene)
     orig = capture_original_cycles_defaults(scene)
     if STATE["initial_objects"] is None:
         STATE["initial_objects"] = len(scene.objects)
-    prof = analyze_scene_bounces(scene)
-    has_glass = prof["has_glass"]
 
     set_rna_if_changed(scene.render, "engine", 'CYCLES')
     set_rna_if_changed(scene.cycles, "device", 'GPU')
@@ -498,9 +518,15 @@ def configure_cycles_engine(scene, quality_mode: str = "strict", requested_sampl
     # Switch MetalRT & BVH type BEFORE evaluating _bvh_flush_pending so persistent data flushes on THIS exact frame!
     is_strict_1px = (quality_mode == "strict_1px")
     _set_metalrt_mode('OFF' if is_strict_1px else 'AUTO')
-    target_bvh = 'STATIC_BVH' if is_strict_1px else orig["debug_bvh_type"]
+    # On OptiX, keep the strict acceleration structure across quality
+    # changes. Toggling the debug BVH setting discarded the whole session,
+    # including textures, on the transition frame and its successor.
+    stable_optix = (sys.platform == "linux" and STATE["compute_device_type"] == "OPTIX"
+                    and os.environ.get("AR_OPTIX_STABLE_BVH", "0") == "1")
+    target_bvh = 'STATIC_BVH' if is_strict_1px or stable_optix else orig["debug_bvh_type"]
     if set_rna_if_changed(scene.cycles, "debug_bvh_type", target_bvh):
-        STATE["_bvh_flush_pending"] = True
+        if not stable_optix:
+            STATE["_bvh_flush_pending"] = True
     set_rna_if_changed(scene.render, "threads_mode", orig["threads_mode"])
     if orig["threads_mode"] == 'FIXED':
         set_rna_if_changed(scene.render, "threads", orig["threads"])
@@ -521,10 +547,12 @@ def configure_cycles_engine(scene, quality_mode: str = "strict", requested_sampl
     set_rna_if_changed(scene.render.image_settings, "color_mode", color_mode)
 
     if quality_mode in ("strict", "strict_1px", "near_lossless"):
-        if is_strict_1px:
+        if is_strict_1px or (NVIDIA_ACC and NVIDIA_ACC.available):
+            # Match the persistent reference on a fresh process as well as after a strict frame.
             set_rna_if_changed(scene.cycles, "use_animated_seed", False)
             set_rna_if_changed(scene.cycles, "seed", 0)
             set_rna_if_changed(scene.render, "dither_intensity", 0.0)
+        if is_strict_1px:
             set_rna_if_changed(scene.cycles, "use_adaptive_sampling", False)
         else:
             set_rna_if_changed(scene.cycles, "use_adaptive_sampling", True)
@@ -550,6 +578,9 @@ def configure_cycles_engine(scene, quality_mode: str = "strict", requested_sampl
         set_rna_if_changed(scene.cycles, "samples", max(1, int(requested_samples)))
         return int(scene.cycles.samples)
 
+    # Only the reduced-bounce preview needs to walk scene materials.
+    prof = analyze_scene_bounces(scene)
+    has_glass = prof["has_glass"]
     # FAST_AI bounded-approximation mode:
     #   - Large tiles / full frames: GPU OIDN FAST + aggressive 11-12 spp + bounded bounces.
     #   - Thin strip ROIs (<96px tall, e.g. 544x64 lamp bar): preserve scene bounce/caustic flags so
@@ -1338,7 +1369,33 @@ def _project_planar_reflection_box(scene, cam, actor_pts, pad: float):
     return _project_pts_to_box(scene, cam, refl_pts, pad * 0.9)
 
 
-def project_single_object_roi_tiles(scene, obj_name: str, pad: float = 0.038, include_shadow_cone: bool = True):
+def _deeply_occluded(scene, depsgraph, obj, points):
+    # A conservative depth margin avoids treating adjoining bodywork as an occluder.
+    eye = scene.camera.matrix_world.translation
+    center = sum(points, Vector((0.,0.,0.))) / len(points)
+    margin = max(0.1, max((pt-center).length for pt in points))
+    for pt in [center, *points]:
+        ray = pt - eye
+        if ray.length <= margin:
+            return False
+        hit, _, _, _, blocker, _ = scene.ray_cast(
+            depsgraph, eye, ray.normalized(), distance=ray.length-margin)
+        if not hit or not blocker or blocker.original == obj or blocker.hide_render:
+            return False
+    return True
+
+
+def _blocked_tiles(rois, previous, current):
+    # Only cull an instance hidden both before and after the edit.
+    def occluded(roi, boxes):
+        x0,y0,x1,y1 = roi
+        matches = [hidden for (a,b,c,d),hidden in boxes
+                   if x0 < c and y0 < d and x1 > a and y1 > b]
+        return bool(matches) and all(matches)
+    return [occluded(r,previous) and occluded(r,current) for r in rois]
+
+
+def project_single_object_roi_tiles(scene, obj_name: str, pad: float = 0.038, include_shadow_cone: bool = True, visibility=None):
     """Returns compact disjoint screen ROIs covering:
       1. The object itself AND all its depsgraph Collection/Dupli instances (fixes BMW27 linked copies),
       2. Its directional/point-light shadow cone footprints,
@@ -1392,6 +1449,11 @@ def project_single_object_roi_tiles(scene, obj_name: str, pad: float = 0.038, in
         a_box = _project_pts_to_box(scene, cam, actor_pts, pad)
         s_box = _project_pts_to_box(scene, cam, shadow_pts, pad * 0.8) if shadow_pts else None
         r_box = _project_planar_reflection_box(scene, cam, actor_pts, pad)
+
+        if visibility is not None and a_box and len(inst_bounds_list)>1 and depsgraph:
+            visibility.append((a_box, _deeply_occluded(scene, depsgraph, obj, actor_pts)))
+            if r_box:
+                visibility.append((r_box, False))
 
         if a_box and s_box:
             u_box = (min(a_box[0], s_box[0]), min(a_box[1], s_box[1]), max(a_box[2], s_box[2]), max(a_box[3], s_box[3]))
@@ -1488,10 +1550,10 @@ def _merge_nearby_boxes(boxes, max_tiles: int = 4):
     return cur
 
 
-def project_objects_to_rois(scene, obj_names, w: int, h: int, pad: float = 0.038, pre_rois=None, quantize: bool = True, uniform_multi_tile: bool = False):
+def project_objects_to_rois(scene, obj_names, w: int, h: int, pad: float = 0.038, pre_rois=None, quantize: bool = True, uniform_multi_tile: bool = False, visibility=None):
     boxes = []
     for n in obj_names:
-        cur_tiles = project_single_object_roi_tiles(scene, n, pad=pad, include_shadow_cone=True)
+        cur_tiles = project_single_object_roi_tiles(scene, n, pad=pad, include_shadow_cone=True, visibility=visibility)
         pre = (pre_rois or {}).get(n)
         if pre:
             if isinstance(pre, list):
@@ -1561,6 +1623,27 @@ def save_rgba_numpy(arr: np.ndarray, out_path: str) -> None:
     bpy.data.images.remove(out_img)
 
 
+def render_png_native(scene, out_path):
+    """Render through Blender's color-managed TGA writer, then lossless native PNG."""
+    if not (NVIDIA_ACC and NVIDIA_ACC.available) or scene.render.image_settings.color_depth != '8':
+        bpy.ops.render.render(write_still=True)
+        return
+    scratch = os.path.join(SHM_DIR, f"_native_{os.getpid()}_{time.monotonic_ns()}.tga")
+    original_path = scene.render.filepath
+    original_format = scene.render.image_settings.file_format
+    try:
+        set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW')
+        scene.render.filepath = scratch
+        bpy.ops.render.render(write_still=True)
+        rgba = NVIDIA_ACC.load_png_rgba8(scratch)
+        NVIDIA_ACC.save_png_rgba8(out_path, rgba)
+    finally:
+        scene.render.filepath = original_path
+        set_rna_if_changed(scene.render.image_settings, "file_format", original_format)
+        if os.path.exists(scratch):
+            os.remove(scratch)
+
+
 def verify_rendered_output(path: str, expected_w: int, expected_h: int) -> int:
     """Authoritative pre-commit check: verifies file exists, non-empty, and decoded header matches (w, h)."""
     if not os.path.isfile(path):
@@ -1568,8 +1651,8 @@ def verify_rendered_output(path: str, expected_w: int, expected_h: int) -> int:
     nbytes = os.path.getsize(path)
     if nbytes <= 0:
         raise RuntimeError(f"Rendered output file is empty (0 bytes): {path}")
-    if METAL_ACC and METAL_ACC.available:
-        aw, ah = METAL_ACC.get_image_size(path)
+    if IMAGE_ACC and IMAGE_ACC.available:
+        aw, ah = IMAGE_ACC.get_image_size(path)
     else:
         img = bpy.data.images.load(path, check_existing=False)
         aw, ah = int(img.size[0]), int(img.size[1])
@@ -1579,6 +1662,30 @@ def verify_rendered_output(path: str, expected_w: int, expected_h: int) -> int:
             f"Output dimension verification failed for {path}: expected {expected_w}x{expected_h}, got {aw}x{ah}"
         )
     return nbytes
+
+
+def publish_frame_shm(arr):
+    """Publish top-down straight RGBA8; names/revisions match both native backends."""
+    if arr is None or arr.dtype != np.uint8 or arr.ndim != 3 or arr.shape[2] != 4:
+        raise RuntimeError("SHM output requires a native RGBA8 frame cache")
+    raw = np.ascontiguousarray(arr)
+    need = raw.nbytes
+    blk = STATE.get("shm_block")
+    if blk is not None and STATE.get("shm_size", 0) < need:
+        blk.close()
+        blk.unlink()
+        STATE["shm_block"] = None
+    if STATE.get("shm_block") is None:
+        # Let the standard library choose a collision-free name for this session.
+        STATE["shm_block"] = _shm.SharedMemory(create=True, size=need)
+        STATE["shm_size"] = need
+    if NVIDIA_ACC and NVIDIA_ACC.available and os.environ.get("AR_NVIDIA_HOST_COPY", "direct") == "direct":
+        # Copy directly into the owned mapping; avoid a temporary full-frame bytes object.
+        np.copyto(np.ndarray(raw.shape, dtype=raw.dtype, buffer=STATE["shm_block"].buf), raw)
+    else:
+        STATE["shm_block"].buf[:need] = raw.tobytes()
+    STATE["shm_rev"] = int(STATE.get("shm_rev", 0)) + 1
+    return {"shm_name": STATE["shm_block"].name, "shm_rev": STATE["shm_rev"], "bytes": need}
 
 
 def _ensure_bl_shm_view(w: int, h: int) -> np.ndarray:
@@ -1616,7 +1723,7 @@ def _publish_bl_shm(arr_u8: np.ndarray) -> tuple:
     return STATE["shm_block"].name, STATE["shm_rev"]
 
 
-def update_frame_cache(cache_dict: dict, scene, path_or_arr, w: int, h: int, frame: int, quality_mode: str, samples: int, out_path: str):
+def update_frame_cache(cache_dict: dict, scene, path_or_arr, w: int, h: int, frame: int, quality_mode: str, samples: int, out_path: str, take_ownership: bool = False):
     is_still = (cache_dict is STATE["still_cache"])
     if isinstance(path_or_arr, np.ndarray):
         src_u8 = np.ascontiguousarray(path_or_arr, dtype=np.uint8)
@@ -1628,8 +1735,8 @@ def update_frame_cache(cache_dict: dict, scene, path_or_arr, w: int, h: int, fra
         else:
             cache_dict["rgba8"] = src_u8.copy()
         cache_dict["rgba_f32"] = None
-    elif METAL_ACC and METAL_ACC.available:
-        loaded = METAL_ACC.load_png_rgba8(path_or_arr)
+    elif IMAGE_ACC and IMAGE_ACC.available:
+        loaded = IMAGE_ACC.load_png_rgba8(path_or_arr)
         if is_still:
             shm_view = _ensure_bl_shm_view(w, h)
             np.copyto(shm_view, loaded)
@@ -1641,6 +1748,7 @@ def update_frame_cache(cache_dict: dict, scene, path_or_arr, w: int, h: int, fra
         cache_dict["rgba_f32"] = load_rgba_numpy(path_or_arr)
         cache_dict["rgba8"] = None
 
+    cache_dict.pop("edit_profile", None)
     cache_dict["w"] = int(w)
     cache_dict["h"] = int(h)
     cache_dict["frame"] = int(frame)
@@ -1711,9 +1819,9 @@ def composite_roi_onto_target_cache(
     compensate_spillover: bool = False,
     upsample_patch: bool = False,
 ):
-    if METAL_ACC and METAL_ACC.available and cache_dict["rgba8"] is not None:
+    if IMAGE_ACC and IMAGE_ACC.available and cache_dict["rgba8"] is not None:
         if upsample_patch:
-            cache_dict["rgba8"] = METAL_ACC.roi_upsample_composite_inplace(
+            cache_dict["rgba8"] = IMAGE_ACC.roi_upsample_composite_inplace(
                 cache_dict["rgba8"],
                 patch_path,
                 out_path,
@@ -1724,7 +1832,7 @@ def composite_roi_onto_target_cache(
                 sharpness=0.06,
             )
         else:
-            cache_dict["rgba8"] = METAL_ACC.roi_composite_inplace(
+            cache_dict["rgba8"] = IMAGE_ACC.roi_composite_inplace(
                 cache_dict["rgba8"],
                 patch_path,
                 out_path,
@@ -1815,13 +1923,26 @@ def detach_temp_depth_exr_output(scene, handle):
         scene.use_nodes = False
 
 
+def release_frame_shm():
+    blk = STATE.pop("shm_block", None)
+    STATE.pop("shm_size", None)
+    if blk is not None:
+        blk.close()
+        try:
+            blk.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def reset_daemon_caches():
+    release_frame_shm()
     STATE["scene_rev"] += 1
     STATE["initial_objects"] = None
     STATE["orig_cycles_defaults"] = None
     STATE["still_cache"] = _empty_frame_cache()
     STATE["video_cache"] = _empty_frame_cache()
     STATE["dirty_objects"].clear()
+    STATE["pre_visibility"].clear()
     STATE["dirty_pre_rois"].clear()
     STATE["global_dirty"] = True
     STATE["roi_bucket_size"] = (0, 0)
@@ -2006,7 +2127,10 @@ def detect_video_motion_regime(scene, f_start: int, f_end: int):
 # Core Full-Frame & ROI Render Executors (Shared by `cycles_opt` & Fallback)
 # =========================================================================
 def _execute_full_cycles_render(scene, w: int, h: int, frame: int, out_path: str, req: dict, quality_mode: str) -> dict:
+    phase_start = time.perf_counter()
+    phase_ms = {}
     fname = os.path.basename(out_path)
+    shm_info = None
     requested_spp = int(req.get("samples", 16))
     ath = req.get("adaptive_threshold")
     eff_spp = configure_cycles_engine(scene, quality_mode=quality_mode, requested_samples=requested_spp, adaptive_threshold=ath)
@@ -2019,7 +2143,51 @@ def _execute_full_cycles_render(scene, w: int, h: int, frame: int, out_path: str
     set_rna_if_changed(scene.render, "use_crop_to_border", False)
     set_rna_if_changed(scene.render, "resolution_percentage", 100)
 
-    has_metal = bool(ACCEL and ACCEL.available and getattr(ACCEL, "fast_tga_io", False))
+    phase_ms["configure"] = (time.perf_counter() - phase_start) * 1000
+
+    # Explicit preview opt-in. Strict defaults never reduce resolution.
+    preview_scale = float(req.get("nvidia_preview_scale", 1.0))
+    if not math.isfinite(preview_scale) or not 0.5 <= preview_scale <= 1.0:
+        raise ValueError("nvidia_preview_scale must be finite and in [0.5, 1]")
+    use_nvidia_preview = (IMAGE_ACC and IMAGE_ACC.available
+                          and IMAGE_ACC.backend_name == "nvidia_cuda"
+                          and preview_scale < 1.0 and quality_mode != "strict_1px" and not req.get("native_res_only", False))
+    if use_nvidia_preview:
+        rw, rh = max(1, round(w * preview_scale)), max(1, round(h * preview_scale))
+        tmp_low = os.path.join(SHM_DIR, f"_cuda_preview_{os.getpid()}_{fname}.tga")
+        old_format = scene.render.image_settings.file_format
+        old_path = scene.render.filepath
+        try:
+            set_rna_if_changed(scene.render, "resolution_x", rw)
+            set_rna_if_changed(scene.render, "resolution_y", rh)
+            set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW')
+            scene.render.filepath = tmp_low
+            bpy.ops.render.render(write_still=True)
+            arr_u8 = IMAGE_ACC.upsample_rgba8(IMAGE_ACC.load_png_rgba8(tmp_low), w, h)
+            full_shm = str(req.get("output_format", "png")).lower() in ("shm", "memory")
+            shm_info = publish_frame_shm(arr_u8) if full_shm else None
+            if not full_shm:
+                IMAGE_ACC.save_png_rgba8(out_path, arr_u8)
+            nbytes = shm_info["bytes"] if shm_info else verify_rendered_output(out_path, w, h)
+        finally:
+            set_rna_if_changed(scene.render, "resolution_x", w)
+            set_rna_if_changed(scene.render, "resolution_y", h)
+            set_rna_if_changed(scene.render.image_settings, "file_format", old_format)
+            scene.render.filepath = old_path
+            if os.path.exists(tmp_low):
+                os.remove(tmp_low)
+        # Preview pixels must not seed a later strict ROI render.
+        STATE["still_cache"] = _empty_frame_cache()
+        STATE["dirty_objects"].clear()
+        STATE["pre_visibility"].clear()
+        STATE["dirty_pre_rois"].clear()
+        STATE["global_dirty"] = False
+        return {"bytes": nbytes, "telemetry": get_effective_cycles_telemetry(scene, quality_mode, rw, rh),
+                "effective_samples": eff_spp, "approximate": True,
+                "preview_scale": preview_scale, "upsampler": "cuda_lanczos3",
+                **(shm_info or {}), **({"output_format": "shm", "path": None} if shm_info else {})}
+
+    has_metal = bool(IMAGE_ACC and IMAGE_ACC.available and getattr(IMAGE_ACC, "fast_tga_io", False))
     use_metal_nyquist = (
         quality_mode in ("fast", "fast_ai")
         and has_metal
@@ -2038,14 +2206,16 @@ def _execute_full_cycles_render(scene, w: int, h: int, frame: int, out_path: str
         set_rna_if_changed(scene.render, "resolution_y", rh)
         set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW')
         scene.render.filepath = tmp_low
+        phase_start = time.perf_counter()
         bpy.ops.render.render(write_still=True)
+        phase_ms["render_and_scratch_write"] = (time.perf_counter() - phase_start) * 1000
 
         set_rna_if_changed(scene.render, "resolution_x", w)
         set_rna_if_changed(scene.render, "resolution_y", h)
         set_rna_if_changed(scene.render.image_settings, "file_format", 'PNG')
         do_cache = bool(req.get("cache_frame", True))
         target_buf = _ensure_bl_shm_view(w, h) if (do_cache or not write_disk) else None
-        arr_u8 = METAL_ACC.lanczos3_upsample_file(
+        arr_u8 = IMAGE_ACC.lanczos3_upsample_file(
             tmp_low, (out_path if write_disk else ""), w, h, sharpness=0.07,
             return_array=(target_buf is None and do_cache), out_buf=target_buf,
         )
@@ -2068,22 +2238,39 @@ def _execute_full_cycles_render(scene, w: int, h: int, frame: int, out_path: str
         set_rna_if_changed(scene.render, "resolution_y", h)
         set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW')
         scene.render.filepath = tmp_full
+        phase_start = time.perf_counter()
         bpy.ops.render.render(write_still=True)
+        phase_ms["render_and_scratch_write"] = (time.perf_counter() - phase_start) * 1000
         set_rna_if_changed(scene.render.image_settings, "file_format", 'PNG')
 
-        arr_u8 = METAL_ACC.load_png_rgba8(tmp_full)
+        phase_start = time.perf_counter()
+        if NVIDIA_ACC and (not write_disk or req.get("cache_frame", True)):
+            STATE["still_cache"] = _empty_frame_cache()
+            arr_u8 = _ensure_bl_shm_view(w,h)
+            NVIDIA_ACC.native.load_tga_into(tmp_full, arr_u8)
+        else:
+            arr_u8 = IMAGE_ACC.load_png_rgba8(tmp_full)
+        phase_ms["decode"] = (time.perf_counter() - phase_start) * 1000
+        phase_start = time.perf_counter()
         try:
             os.remove(tmp_full)
         except OSError:
             pass
+        phase_ms["verify_cleanup"] = (time.perf_counter() - phase_start) * 1000
+        phase_start = time.perf_counter()
         if write_disk:
-            METAL_ACC.save_png_rgba8(out_path, arr_u8)
+            IMAGE_ACC.save_png_rgba8(out_path, arr_u8)
             nbytes = verify_rendered_output(out_path, w, h)
         else:
             shm_name, shm_rev = _publish_bl_shm(arr_u8)
             nbytes = w * h * 4
+        phase_ms["output"] = (time.perf_counter() - phase_start) * 1000
+        phase_start = time.perf_counter()
         if bool(req.get("cache_frame", True)):
-            update_frame_cache(STATE["still_cache"], scene, arr_u8, w, h, frame, quality_mode, requested_spp, out_path)
+            update_frame_cache(STATE["still_cache"], scene, arr_u8, w, h, frame, quality_mode, requested_spp, out_path,
+                               take_ownership=bool(NVIDIA_ACC and NVIDIA_ACC.available
+                               and os.environ.get("AR_NVIDIA_HOST_COPY", "direct") == "direct"))
+        phase_ms["cache"] = (time.perf_counter() - phase_start) * 1000
         internal_w, internal_h = w, h
     else:
         set_rna_if_changed(scene.render, "resolution_x", w)
@@ -2108,14 +2295,22 @@ def _execute_full_cycles_render(scene, w: int, h: int, frame: int, out_path: str
                 update_frame_cache(STATE["still_cache"], scene, arr_u8, w, h, frame, quality_mode, requested_spp, out_path)
         internal_w, internal_h = w, h
 
+    if not req.get("cache_frame",True):
+        STATE["still_cache"] = _empty_frame_cache()
     STATE["dirty_objects"].clear()
+    STATE["pre_visibility"].clear()
     STATE["dirty_pre_rois"].clear()
     STATE["global_dirty"] = False
     res_meta = {
         "bytes": nbytes,
         "output_format": output_format,
+        "cached_frame": bool(req.get("cache_frame", True)),
         "telemetry": get_effective_cycles_telemetry(scene, quality_mode, internal_w, internal_h),
         "effective_samples": eff_spp,
+        "phase_ms": {k: round(v, 3) for k, v in phase_ms.items()},
+        "host_copy_mode": os.environ.get("AR_NVIDIA_HOST_COPY", "direct") if NVIDIA_ACC and NVIDIA_ACC.available else None,
+        **(shm_info or {}),
+        **({"output_format": "shm", "path": None} if shm_info else {}),
     }
     if shm_name:
         res_meta["shm_name"] = shm_name
@@ -2138,6 +2333,205 @@ def _safe_resolve_output_path(fname: str) -> str:
 # =========================================================================
 # Request Dispatcher
 # =========================================================================
+def _render_exposures(scene, req):
+    """Apply Blender's native output transform to a single, fresh Render Result."""
+    from agentrender.layout import validate_exposures
+    start = time.perf_counter()
+    values, count, w, h, samples, tier = validate_exposures(req)
+    render, view = scene.render, scene.view_settings
+    settings = render.image_settings
+    if not NVIDIA_ACC or not NVIDIA_ACC.available:
+        raise RuntimeError("Exposure batches require the NVIDIA image backend")
+    if render.use_multiview or settings.color_mode not in ("RGB", "RGBA"):
+        raise ValueError("Expected a single RGB or RGBA view")
+    if settings.color_management != 'FOLLOW_SCENE':
+        raise ValueError("Exposure batches require scene color management")
+    quality = "strict_1px" if tier == "strict" else "near_lossless"
+    original = (view.exposure, settings.file_format, settings.color_depth, settings.color_mode)
+    STATE["still_cache"] = _empty_frame_cache()
+    STATE["global_dirty"] = True
+    try:
+        configure_cycles_engine(scene, quality_mode=quality, requested_samples=samples)
+        set_rna_if_changed(render, "use_border", False)
+        set_rna_if_changed(render, "use_crop_to_border", False)
+        set_rna_if_changed(render, "use_motion_blur", bool(req.get("motion_blur", False)))
+        for key, value in (("resolution_x", w), ("resolution_y", h), ("resolution_percentage", 100)):
+            set_rna_if_changed(render, key, value)
+        settings.file_format = "TARGA_RAW"
+        if "FINISHED" not in bpy.ops.render.render(write_still=False):
+            raise RuntimeError("Exposure render cancelled")
+        image = bpy.data.images.get("Render Result")
+        if image is None or image.type != 'RENDER_RESULT':
+            raise RuntimeError("No active render result")
+        target = _ensure_bl_shm_view(w, h * count).reshape(count, h, w, 4)
+        with tempfile.TemporaryDirectory(dir=SHM_DIR) as temp:
+            for i, ev in enumerate(values):
+                view.exposure = ev
+                path = os.path.join(temp, f"{i}.tga")
+                image.save_render(path, scene=scene)
+                NVIDIA_ACC.native.load_tga_into(path, target[i])
+        telemetry = get_effective_cycles_telemetry(scene, quality, w, h)
+    finally:
+        view.exposure, settings.file_format, settings.color_depth, settings.color_mode = original
+    STATE["shm_rev"] = int(STATE.get("shm_rev", 0)) + 1
+    return dict(ok=True, mode="exposure_batch", frames=count, exposures=values, tier=tier,
+                output_format="shm", cached_frame=False, telemetry=telemetry, res=f"{w}x{h}",
+                bytes=target.nbytes, shm_name=STATE["shm_block"].name, shm_rev=STATE["shm_rev"],
+                ms=round((time.perf_counter() - start) * 1000, 3))
+
+
+def _render_animation_batch(scene, req):
+    """One Cycles animation job, independent frames and a bounded RGBA8 buffer."""
+    from agentrender.layout import validate_animation
+    start = time.perf_counter()
+    first, count, w, h, samples, tier = validate_animation(req)
+    render = scene.render
+    if not NVIDIA_ACC or not NVIDIA_ACC.available:
+        raise RuntimeError("Animation batches require the NVIDIA image backend")
+    if render.use_multiview or render.image_settings.color_mode not in ("RGB", "RGBA"):
+        raise ValueError("Expected a single RGB or RGBA view")
+    quality = "strict_1px" if tier == "strict" else "near_lossless"
+    original = (scene.frame_start, scene.frame_end, scene.frame_step, scene.frame_current,
+                scene.frame_subframe, render.filepath, render.use_file_extension,
+                render.image_settings.file_format, render.image_settings.color_depth,
+                render.image_settings.color_mode, scene.use_preview_range)
+    STATE["still_cache"] = _empty_frame_cache()
+    STATE["global_dirty"] = True
+    STATE["rt_tlas_dirty"] = True
+    try:
+        configure_cycles_engine(scene, quality_mode=quality, requested_samples=samples)
+        render.use_border = False
+        render.use_crop_to_border = False
+        render.use_motion_blur = bool(req.get("motion_blur", False))
+        render.resolution_x, render.resolution_y, render.resolution_percentage = w, h, 100
+        scene.use_preview_range = False
+        scene.frame_start, scene.frame_end, scene.frame_step = first, first + count - 1, 1
+        render.use_file_extension = True
+        render.image_settings.file_format = "TARGA_RAW"
+        target = _ensure_bl_shm_view(w, h * count).reshape(count, h, w, 4)
+        with tempfile.TemporaryDirectory(dir=SHM_DIR) as temp:
+            render.filepath = os.path.join(temp, "img_######")
+            paths = [render.frame_path(frame=i) for i in range(first, first + count)]
+            if "FINISHED" not in bpy.ops.render.render(animation=True):
+                raise RuntimeError("Animation render cancelled")
+            for path, dst in zip(paths, target):
+                NVIDIA_ACC.native.load_tga_into(path, dst)
+        telemetry = get_effective_cycles_telemetry(scene, quality, w, h)
+    finally:
+        (scene.frame_start, scene.frame_end, scene.frame_step, frame, subframe, render.filepath,
+         render.use_file_extension, render.image_settings.file_format, render.image_settings.color_depth,
+         render.image_settings.color_mode, scene.use_preview_range) = original
+        scene.frame_set(frame, subframe=subframe)
+    STATE["shm_rev"] = int(STATE.get("shm_rev", 0)) + 1
+    return dict(ok=True, mode="animation_batch", frames=count, frame_start=first, tier=tier,
+                output_format="shm", cached_frame=False, telemetry=telemetry, res=f"{w}x{h}",
+                bytes=target.nbytes, shm_name=STATE["shm_block"].name, shm_rev=STATE["shm_rev"],
+                ms=round((time.perf_counter() - start) * 1000, 3))
+
+
+def _apply_transform(o, req):
+    if req["op"] == "transform" and req.get("location") is not None:
+        o.location = tuple(float(v) for v in req["location"])
+    else:
+        o.location.x += float(req.get("dx", 0.0))
+        o.location.y += float(req.get("dy", 0.0))
+        o.location.z += float(req.get("dz", 0.0))
+    if req["op"] == "transform":
+        if req.get("rotation_deg") is not None:
+            o.rotation_euler = tuple(math.radians(float(v)) for v in req["rotation_deg"])
+        if req.get("scale") is not None:
+            o.scale = tuple(float(v) for v in req["scale"])
+
+
+
+def _needs_pre_edit_roi(name):
+    # Only valid still bases consume pre-edit projections. Dirty flags and
+    # revision tracking still run even when expensive ray casts can be skipped.
+    base = STATE["still_cache"]
+    return (not STATE["global_dirty"] and name not in STATE["dirty_pre_rois"]
+            and (base["rgba8"] is not None or base.get("rgba_f32") is not None))
+
+
+def _verify_one(req, t0, scene, depsgraph):
+    target = req["obj"]
+    support = req.get("support")
+    o = bpy.data.objects.get(target)
+    if not o:
+        return {"ok": False, "error": f"Object not found: {target}"}
+    tb = get_world_bbox(o)
+    cam = scene.camera
+    center = (Vector(tb["min"]) + Vector(tb["max"])) * 0.5
+    corners = [o.matrix_world @ Vector(c) for c in o.bound_box]
+
+    in_frame = False
+    visible_corner_ratio = 0.0
+    ndc_list = [0.0, 0.0, 0.0]
+    is_occluded = False
+    occluder_name = None
+
+    if cam:
+        ndc = obj_utils.world_to_camera_view(scene, cam, center)
+        ndc_list = [round(float(ndc.x), 4), round(float(ndc.y), 4), round(float(ndc.z), 4)]
+        in_frame = (0.0 <= ndc.x <= 1.0) and (0.0 <= ndc.y <= 1.0) and (ndc.z > 0.0)
+        vis_cnt = 0
+        for pt in corners:
+            c_ndc = obj_utils.world_to_camera_view(scene, cam, pt)
+            if 0.0 <= c_ndc.x <= 1.0 and 0.0 <= c_ndc.y <= 1.0 and c_ndc.z > 0.0:
+                vis_cnt += 1
+        visible_corner_ratio = round(vis_cnt / max(1, len(corners)), 3)
+
+        # True 3D BVH Ray-Cast Occlusion Check from Camera Eye to Object Center
+        cam_eye = cam.matrix_world.translation
+        to_obj = center - cam_eye
+        dist_to_center = to_obj.length
+        if dist_to_center > 1e-4 and o.name not in STATE["virtual_obj_to_group"]:
+            hit, _, _, _, hit_obj, _ = scene.ray_cast(depsgraph, cam_eye, to_obj.normalized(), distance=dist_to_center * 0.995)
+            if hit and hit_obj and hit_obj.name != o.name:
+                is_occluded = True
+                occluder_name = hit_obj.name
+
+    gap_z = None
+    raycast_contact_gap = None
+    xy_overlaps_support = None
+    aabb_intersects_support = None
+    if support:
+        so = bpy.data.objects.get(support)
+        if so:
+            sb = get_world_bbox(so)
+            gap_z = round(tb["min"][2] - sb["max"][2], 4)
+            xy_overlaps_support = (
+                tb["max"][0] >= sb["min"][0] and tb["min"][0] <= sb["max"][0]
+                and tb["max"][1] >= sb["min"][1] and tb["min"][1] <= sb["max"][1]
+            )
+            aabb_intersects_support = (
+                xy_overlaps_support
+                and tb["max"][2] > sb["min"][2] + 1e-4
+                and tb["min"][2] < sb["max"][2] - 1e-4
+            )
+            # Downward 3D raycast from just below bottom center of target onto support surface
+            bottom_origin = Vector((center.x, center.y, tb["min"][2] + 0.002))
+            hit_d, hit_loc, _, _, hit_d_obj, _ = scene.ray_cast(depsgraph, bottom_origin, Vector((0.0, 0.0, -1.0)), distance=50.0)
+            if hit_d and hit_d_obj:
+                raycast_contact_gap = round(float(tb["min"][2] - hit_loc.z), 4)
+
+    return {
+        "ok": True,
+        "layer": "semantic_verify",
+        "obj": target,
+        "bbox": tb,
+        "ndc": ndc_list,
+        "in_frame": in_frame,
+        "visible_corner_ratio": visible_corner_ratio,
+        "is_occluded": is_occluded,
+        "occluder": occluder_name,
+        "gap_z_to_support": gap_z,
+        "raycast_contact_gap": raycast_contact_gap,
+        "xy_overlaps_support": xy_overlaps_support,
+        "aabb_intersects_support": aabb_intersects_support,
+        "ms": round((time.perf_counter() - t0) * 1000, 2),
+    }
+
+
 def handle_request(req: dict) -> dict:
     t0 = time.perf_counter()
     scene = bpy.context.scene
@@ -2147,7 +2541,7 @@ def handle_request(req: dict) -> dict:
         ensure_gpu_initialized()
         return {
             "ok": True,
-            "version": "4.0.0",
+            "version": __version__,
             "objects": len(scene.objects),
             "virtualized_reversible": len(STATE["virtual_obj_to_group"]),
             "accelerator": ACCEL.name if ACCEL else "none",
@@ -2220,6 +2614,30 @@ def handle_request(req: dict) -> dict:
             "ms": round((time.perf_counter() - t0) * 1000, 2),
         }
 
+    if op == "transform_many":
+        from agentrender.layout import validate_transforms
+        edits = validate_transforms(req.get("edits"))
+        names = dict.fromkeys(edit["obj"] for edit in edits)
+        for name in names:
+            obj = bpy.data.objects.get(name)
+            if obj is None or (name not in scene.objects and name not in STATE["virtual_obj_to_group"]):
+                return {"ok": False, "error": f"Object not found in scene: {name}"}
+            if not obj.is_editable:
+                return {"ok": False, "error": f"Read-only object: {name}"}
+        STATE["global_dirty"] = True
+        STATE["rt_tlas_dirty"] = True
+        STATE["scene_rev"] += 1
+        STATE["dirty_objects"].update(names)
+        for name in names:
+            ensure_object_editable(scene, name)
+        try:
+            for edit in edits:
+                _apply_transform(bpy.data.objects[edit["obj"]], dict(edit, op="transform"))
+        finally:
+            bpy.context.view_layer.update()
+        return {"ok": True, "applied": len(edits), "objects": len(names),
+                "full_refresh": True, "ms": round((time.perf_counter() - t0) * 1000, 3)}
+
     if op in ("transform", "move"):
         name = req["obj"]
         ensure_object_editable(scene, name)
@@ -2231,24 +2649,15 @@ def handle_request(req: dict) -> dict:
             STATE["global_dirty"] = True
         elif o.type == 'LIGHT':
             STATE["global_dirty"] = True
-        elif name not in STATE["dirty_pre_rois"]:
+        elif _needs_pre_edit_roi(name):
             bpy.context.view_layer.update()
-            pre_tiles = project_single_object_roi_tiles(scene, name, pad=0.015, include_shadow_cone=True)
+            visibility = [] if NVIDIA_ACC else None
+            pre_tiles = project_single_object_roi_tiles(scene, name, pad=0.015, include_shadow_cone=True, visibility=visibility)
+            STATE["pre_visibility"][name] = visibility or []
             if pre_tiles:
                 STATE["dirty_pre_rois"][name] = pre_tiles
 
-        if op == "transform" and req.get("location") is not None:
-            o.location = tuple(float(v) for v in req["location"])
-        else:
-            o.location.x += float(req.get("dx", 0.0))
-            o.location.y += float(req.get("dy", 0.0))
-            o.location.z += float(req.get("dz", 0.0))
-        if op == "transform":
-            if req.get("rotation_deg") is not None:
-                o.rotation_euler = tuple(math.radians(float(v)) for v in req["rotation_deg"])
-            if req.get("scale") is not None:
-                o.scale = tuple(float(v) for v in req["scale"])
-
+        _apply_transform(o, req)
         bpy.context.view_layer.update()
         STATE["scene_rev"] += 1
         STATE["rt_tlas_dirty"] = True
@@ -2316,7 +2725,7 @@ def handle_request(req: dict) -> dict:
 
         bpy.context.view_layer.update()
         for ao in affected_objs:
-            if ao.name not in STATE["dirty_pre_rois"]:
+            if _needs_pre_edit_roi(ao.name):
                 pt = project_single_object_roi_tiles(scene, ao.name, pad=0.015, include_shadow_cone=True)
                 if pt:
                     STATE["dirty_pre_rois"][ao.name] = pt
@@ -2417,86 +2826,18 @@ def handle_request(req: dict) -> dict:
         )
         return {"ok": True, **stats, "ms": round((time.perf_counter() - t0) * 1000, 2)}
 
-    if op == "semantic_verify":
-        target = req["obj"]
-        support = req.get("support")
-        o = bpy.data.objects.get(target)
-        if not o:
-            return {"ok": False, "error": f"Object not found: {target}"}
+    if op in ("semantic_verify", "verify_spatial_many"):
+        from agentrender.layout import validate_checks
+        batch = op == "verify_spatial_many"
+        queries = validate_checks(req.get("checks")) if batch else [req]
         bpy.context.view_layer.update()
-        depsgraph = bpy.context.evaluated_depsgraph_get()
-        tb = get_world_bbox(o)
-        cam = scene.camera
-        center = (Vector(tb["min"]) + Vector(tb["max"])) * 0.5
-        corners = [o.matrix_world @ Vector(c) for c in o.bound_box]
-
-        in_frame = False
-        visible_corner_ratio = 0.0
-        ndc_list = [0.0, 0.0, 0.0]
-        is_occluded = False
-        occluder_name = None
-
-        if cam:
-            ndc = obj_utils.world_to_camera_view(scene, cam, center)
-            ndc_list = [round(float(ndc.x), 4), round(float(ndc.y), 4), round(float(ndc.z), 4)]
-            in_frame = (0.0 <= ndc.x <= 1.0) and (0.0 <= ndc.y <= 1.0) and (ndc.z > 0.0)
-            vis_cnt = 0
-            for pt in corners:
-                c_ndc = obj_utils.world_to_camera_view(scene, cam, pt)
-                if 0.0 <= c_ndc.x <= 1.0 and 0.0 <= c_ndc.y <= 1.0 and c_ndc.z > 0.0:
-                    vis_cnt += 1
-            visible_corner_ratio = round(vis_cnt / max(1, len(corners)), 3)
-
-            # True 3D BVH Ray-Cast Occlusion Check from Camera Eye to Object Center
-            cam_eye = cam.matrix_world.translation
-            to_obj = center - cam_eye
-            dist_to_center = to_obj.length
-            if dist_to_center > 1e-4 and o.name not in STATE["virtual_obj_to_group"]:
-                hit, _, _, _, hit_obj, _ = scene.ray_cast(depsgraph, cam_eye, to_obj.normalized(), distance=dist_to_center * 0.995)
-                if hit and hit_obj and hit_obj.name != o.name:
-                    is_occluded = True
-                    occluder_name = hit_obj.name
-
-        gap_z = None
-        raycast_contact_gap = None
-        xy_overlaps_support = None
-        aabb_intersects_support = None
-        if support:
-            so = bpy.data.objects.get(support)
-            if so:
-                sb = get_world_bbox(so)
-                gap_z = round(tb["min"][2] - sb["max"][2], 4)
-                xy_overlaps_support = (
-                    tb["max"][0] >= sb["min"][0] and tb["min"][0] <= sb["max"][0]
-                    and tb["max"][1] >= sb["min"][1] and tb["min"][1] <= sb["max"][1]
-                )
-                aabb_intersects_support = (
-                    xy_overlaps_support
-                    and tb["max"][2] > sb["min"][2] + 1e-4
-                    and tb["min"][2] < sb["max"][2] - 1e-4
-                )
-                # Downward 3D raycast from just below bottom center of target onto support surface
-                bottom_origin = Vector((center.x, center.y, tb["min"][2] + 0.002))
-                hit_d, hit_loc, _, _, hit_d_obj, _ = scene.ray_cast(depsgraph, bottom_origin, Vector((0.0, 0.0, -1.0)), distance=50.0)
-                if hit_d and hit_d_obj:
-                    raycast_contact_gap = round(float(tb["min"][2] - hit_loc.z), 4)
-
-        return {
-            "ok": True,
-            "layer": "semantic_verify",
-            "obj": target,
-            "bbox": tb,
-            "ndc": ndc_list,
-            "in_frame": in_frame,
-            "visible_corner_ratio": visible_corner_ratio,
-            "is_occluded": is_occluded,
-            "occluder": occluder_name,
-            "gap_z_to_support": gap_z,
-            "raycast_contact_gap": raycast_contact_gap,
-            "xy_overlaps_support": xy_overlaps_support,
-            "aabb_intersects_support": aabb_intersects_support,
-            "ms": round((time.perf_counter() - t0) * 1000, 2),
-        }
+        graph = bpy.context.evaluated_depsgraph_get()
+        results = [_verify_one(q, time.perf_counter(), scene, graph) for q in queries]
+        if not batch:
+            results[0]["ms"] = round((time.perf_counter() - t0) * 1000, 2)
+            return results[0]
+        return {"ok": all(r["ok"] for r in results), "results": results,
+                "ms": round((time.perf_counter() - t0) * 1000, 3)}
 
     if op == "light":
         name = req["obj"]
@@ -2537,6 +2878,20 @@ def handle_request(req: dict) -> dict:
         else:
             return {"ok": False, "error": f"Invalid quality_mode '{raw_qmode}'; expected 'strict_1px', 'near_lossless' ('strict'), or 'fast_ai' ('fast')."}
 
+        profile = None
+        if (req.get("guard_local_edit") and mode == "cycles_roi"
+                and NVIDIA_ACC and NVIDIA_ACC.available and quality_mode == "near_lossless"):
+            profile = EditProfile("balanced", "auto", int(req.get("samples", 16)))
+        if req.get("nvidia_tier") is not None:
+            if not NVIDIA_ACC or mode not in ("cycles_opt", "cycles_roi"):
+                raise ValueError("NVIDIA profiles require CUDA and cycles_opt or cycles_roi")
+            profile = EditProfile.parse(req, int(req.get("samples",16)))
+            if profile.tier == "strict":
+                # Strict cannot consume an ROI base. Avoid signatures over every scene object.
+                req = dict(req, cache_frame=False)
+            if quality_mode == "strict_1px" and profile.tier != "strict":
+                raise ValueError("Cannot weaken an explicit strict_1px request")
+            quality_mode = "strict_1px" if profile.tier=="strict" else "near_lossless"
         # Mode 1 (`strict_1px`): authoritatively forbid ROI approximation — always render full frame!
         if quality_mode == "strict_1px" and mode == "cycles_roi":
             mode = "cycles_opt"
@@ -2599,6 +2954,7 @@ def handle_request(req: dict) -> dict:
             is_persist = (mode == "cycles_persist_baseline")
             is_det_1px = bool(req.get("deterministic_1px", False))
             ensure_gpu_initialized()
+            configure_nvidia_denoiser(scene)
             orig = capture_original_cycles_defaults(scene)
             _set_metalrt_mode('OFF' if is_det_1px else 'AUTO')
             target_bvh = 'STATIC_BVH' if is_det_1px else orig["debug_bvh_type"]
@@ -2687,8 +3043,16 @@ def handle_request(req: dict) -> dict:
                 requested_motion_blur=requested_mb,
                 requested_ath=requested_ath,
             )
+            prior = STATE["still_cache"].get("edit_profile")
+            if prior is not None and prior != profile:
+                cache_valid, invalid_reason = False, "nvidia_profile_changed"
             # Merge client hint with authoritative server dirty_objects set (never drop server-tracked dirty objects!)
             targets = sorted(set(req.get("objs") or []) | set(STATE["dirty_objects"]))
+            if cache_valid and targets and profile and profile.policy == "auto":
+                risk = auto_full_reason(scene, bpy.data.objects, targets,
+                                        STATE["dirty_pre_rois"], requested_mb)
+                if risk:
+                    cache_valid, invalid_reason = False, risk
             if not cache_valid or not targets:
                 reason = invalid_reason if not cache_valid else "no_dirty_target_objects"
                 meta = _execute_full_cycles_render(scene, w, h, frame, out_path, req, quality_mode=quality_mode)
@@ -2698,6 +3062,7 @@ def handle_request(req: dict) -> dict:
                     "quality_mode": quality_mode,
                     "roi_promoted_to_full": True,
                     "promotion_reason": reason,
+                    "roi_diagnostics": {"cache_valid": cache_valid, "reason": reason, "targets": targets},
                     "path": out_path,
                     "res": f"{w}x{h}",
                     **meta,
@@ -2707,14 +3072,18 @@ def handle_request(req: dict) -> dict:
             has_pre = any(t in STATE["dirty_pre_rois"] for t in targets)
             pad = 0.015 if has_pre else min(float(req.get("pad", 0.024)), 0.04)
             is_fast_q = quality_mode in ("fast", "fast_ai")
+            visibility = [] if profile and profile.policy in ("mixed", "visible") and len(targets)==1 else None
             rois = project_objects_to_rois(
                 scene, targets, w=w, h=h, pad=pad, pre_rois=STATE["dirty_pre_rois"],
-                quantize=True, uniform_multi_tile=is_fast_q,
+                quantize=True, uniform_multi_tile=is_fast_q, visibility=visibility,
             )
             area_frac = round(sum((r[2] - r[0]) * (r[3] - r[1]) for r in rois), 4)
             default_max_area = 0.65 if is_fast_q else 0.45
             max_roi_area = float(req.get("max_roi_area", default_max_area))
 
+            if profile and profile.policy == "auto":
+                # Multiple patch submissions incur fixed costs. Reject large fragmented edits.
+                max_roi_area = min(max_roi_area, (0.25 if profile.tier == "balanced" else 0.4) / len(rois))
             if area_frac > max_roi_area:
                 meta = _execute_full_cycles_render(scene, w, h, frame, out_path, req, quality_mode=quality_mode)
                 return {
@@ -2723,6 +3092,9 @@ def handle_request(req: dict) -> dict:
                     "quality_mode": quality_mode,
                     "roi_promoted_to_full": True,
                     "promotion_reason": f"roi_area_exceeded({area_frac}>{max_roi_area})",
+                    "roi_diagnostics": {"cache_valid": True, "targets": targets,
+                                        "rois": rois, "area_fraction": area_frac,
+                                        "max_roi_area": max_roi_area},
                     "area_fraction": area_frac,
                     "path": out_path,
                     "res": f"{w}x{h}",
@@ -2749,16 +3121,25 @@ def handle_request(req: dict) -> dict:
             backup_u8 = (STATE["still_cache"]["rgba8"].copy() if (write_disk and STATE["still_cache"]["rgba8"] is not None) else None)
             backup_f32 = (STATE["still_cache"]["rgba_f32"].copy() if (write_disk and STATE["still_cache"]["rgba_f32"] is not None) else None)
 
-            has_metal = bool(ACCEL and ACCEL.available and getattr(ACCEL, "fast_tga_io", False))
-            use_crop = True if (ACCEL and ACCEL.available) else (not bool(scene.use_nodes))
+            has_metal = bool(IMAGE_ACC and IMAGE_ACC.available)
+            has_native_io = has_metal
+            use_crop = True if METAL_ACC else (not bool(scene.use_nodes))
             use_scaled_roi = (
                 is_fast_q
                 and use_crop
                 and bool(ACCEL and ACCEL.available)
                 and min_tile_w >= 160 and min_tile_h >= 96
             )
+            actions = ["crop" if use_crop else "full_canvas"] * len(rois)
+            if profile:
+                previous = STATE["pre_visibility"].get(targets[0], []) if has_pre else []
+                blocked = _blocked_tiles(rois, previous, visibility or [])
+                actions = profile.plan(blocked, bool(scene.use_nodes))
+                use_crop = actions[0] == "crop"
+                eff_spp = profile.samples
+                set_rna_if_changed(scene.cycles, "samples", eff_spp)
             roi_res_pct = 70 if use_scaled_roi else 100
-            need_spillover = bool(scene.use_nodes) and use_crop and (not bool(scene.render.film_transparent)) and (not use_scaled_roi)
+            need_spillover = bool(METAL_ACC) and bool(scene.use_nodes) and use_crop and (not bool(scene.render.film_transparent)) and (not use_scaled_roi)
 
             # Sticky border & resolution_percentage avoid 150-270ms Cycles RNA resync + GPU OIDN reallocation!
             set_rna_if_changed(scene.render, "use_border", True)
@@ -2769,32 +3150,44 @@ def handle_request(req: dict) -> dict:
 
             shm_name = None
             shm_rev = None
+            phase_ms = {"render": 0.0, "composite": 0.0, "output": 0.0}
             try:
                 for r_idx, roi in enumerate(rois):
+                    if actions[r_idx] == "skip":
+                        continue
+                    if profile:
+                        set_rna_if_changed(scene.render, "use_crop_to_border", actions[r_idx]=="crop")
                     set_rna_if_changed(scene.render, "border_min_x", roi[0])
                     set_rna_if_changed(scene.render, "border_min_y", roi[1])
                     set_rna_if_changed(scene.render, "border_max_x", roi[2])
                     set_rna_if_changed(scene.render, "border_max_y", roi[3])
-                    patch_path = os.path.join(SHM_DIR if has_metal else OUT_DIR, f"_patch_{r_idx}_{os.path.basename(fname)}{ext_patch}")
+                    patch_path = os.path.join(SHM_DIR if has_native_io else OUT_DIR, f"_patch_{r_idx}_{os.path.basename(fname)}{ext_patch}")
                     scene.render.filepath = patch_path
+                    phase_start = time.perf_counter()
                     bpy.ops.render.render(write_still=True)
+                    phase_ms["render"] += (time.perf_counter() - phase_start) * 1000
+                    phase_start = time.perf_counter()
                     is_last = (r_idx == len(rois) - 1)
                     composite_roi_onto_target_cache(
                         STATE["still_cache"],
                         patch_path,
-                        (out_path if (is_last and write_disk) else None),
+                        (out_path if (is_last and write_disk and (not NVIDIA_ACC or IMAGE_ACC is not NVIDIA_ACC)) else None),
                         roi,
                         inset=2,
                         feather=8,
                         compensate_spillover=need_spillover,
                         upsample_patch=use_scaled_roi,
                     )
+                    phase_ms["composite"] += (time.perf_counter() - phase_start) * 1000
                     try:
                         os.remove(patch_path)
                     except OSError:
                         pass
 
+                phase_start = time.perf_counter()
                 if write_disk:
+                    if NVIDIA_ACC and IMAGE_ACC is NVIDIA_ACC:
+                        IMAGE_ACC.save_png_rgba8(out_path, STATE["still_cache"]["rgba8"])
                     nbytes = verify_rendered_output(out_path, w, h)
                 else:
                     arr_u8 = STATE["still_cache"]["rgba8"]
@@ -2803,6 +3196,7 @@ def handle_request(req: dict) -> dict:
                     # True Zero-Copy publish: `still_cache["rgba8"]` is ALREADY backed by `shm_block.buf`!
                     shm_name, shm_rev = _publish_bl_shm(arr_u8)
                     nbytes = w * h * 4
+                phase_ms["output"] = (time.perf_counter() - phase_start) * 1000
             except Exception as exc:
                 if backup_u8 is not None and STATE["still_cache"]["rgba8"] is not None:
                     np.copyto(STATE["still_cache"]["rgba8"], backup_u8)
@@ -2810,13 +3204,19 @@ def handle_request(req: dict) -> dict:
                     STATE["still_cache"]["rgba8"] = backup_u8
                 if backup_f32 is not None:
                     STATE["still_cache"]["rgba_f32"] = backup_f32
-                return {"ok": False, "error": f"ROI render/verification failed (rolled back): {exc}"}
+                elif backup_u8 is None:
+                    STATE["still_cache"] = _empty_frame_cache()
+                return {"ok": False, "error": f"ROI render/verification failed: {exc}"}
 
             STATE["still_cache"]["path"] = out_path
             STATE["still_cache"]["scene_rev"] = STATE["scene_rev"]
             STATE["dirty_objects"].clear()
+            STATE["pre_visibility"].clear()
             STATE["dirty_pre_rois"].clear()
+            STATE["still_cache"]["edit_profile"] = profile
             res_roi = {
+                "nvidia_tier": profile.tier if profile else None,
+                "tile_actions": actions,
                 "ok": True,
                 "mode": "cycles_roi",
                 "quality_mode": quality_mode,
@@ -2824,6 +3224,10 @@ def handle_request(req: dict) -> dict:
                 "roi_promoted_to_full": False,
                 "roi": rois[0],
                 "rois": rois,
+                "roi_diagnostics": {"cache_valid": True, "targets": targets,
+                                    "rois": rois, "area_fraction": area_frac,
+                                    "max_roi_area": max_roi_area},
+                "phase_ms": {k: round(v, 2) for k, v in phase_ms.items()},
                 "area_fraction": area_frac,
                 "effective_samples": eff_spp,
                 "path": out_path,
@@ -2838,6 +3242,12 @@ def handle_request(req: dict) -> dict:
             return res_roi
 
         return {"ok": False, "error": f"Unknown mode: {mode}"}
+
+    if op == "exposure_batch":
+        return _render_exposures(scene, req)
+
+    if op == "animation_batch":
+        return _render_animation_batch(scene, req)
 
     if op == "render_video":
         vmode_requested = req.get("mode", "video_auto")
@@ -2933,7 +3343,7 @@ def handle_request(req: dict) -> dict:
                     z_arr = z_low[yi[:, None], xi[None, :]]
                 else:
                     z_arr = z_low
-                    rgb_u8 = METAL_ACC.load_png_rgba8(tmp_tga)
+                    rgb_u8 = IMAGE_ACC.load_png_rgba8(tmp_tga)
                 rgb_bu = (rgb_u8[::-1].astype(np.float32)) / 255.0
                 for p_rm in (tmp_tga, exr_path):
                     try:
@@ -2969,7 +3379,7 @@ def handle_request(req: dict) -> dict:
                             color_thresh=0.11,
                         )
                         out_u8_td = np.clip(fused_bu[::-1] * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
-                        METAL_ACC.save_png_rgba8(frame_paths[g_idx], out_u8_td)
+                        IMAGE_ACC.save_png_rgba8(frame_paths[g_idx], out_u8_td)
                         verify_rendered_output(frame_paths[g_idx], w, h)
 
                     # Free old keyframe k0 and all intermediate guide buffers immediately!
@@ -2993,6 +3403,7 @@ def handle_request(req: dict) -> dict:
                 if vmode in ("video_baseline", "video_persist_baseline"):
                     is_persist = (vmode == "video_persist_baseline")
                     ensure_gpu_initialized()
+                    configure_nvidia_denoiser(scene)
                     orig = capture_original_cycles_defaults(scene)
                     set_rna_if_changed(scene.render, "engine", 'CYCLES')
                     set_rna_if_changed(scene.cycles, "device", 'GPU')
@@ -3031,7 +3442,7 @@ def handle_request(req: dict) -> dict:
                     set_rna_if_changed(scene.render, "use_motion_blur", motion_blur)
                     set_rna_if_changed(scene.render, "use_border", False)
                     set_rna_if_changed(scene.render, "use_crop_to_border", False)
-                    has_metal = bool(ACCEL and ACCEL.available and getattr(ACCEL, "fast_tga_io", False))
+                    has_metal = bool(IMAGE_ACC and IMAGE_ACC.available)
                     if quality_mode in ("fast", "fast_ai") and has_metal and w >= 960:
                         rw = max(64, (int(round(w * 0.74)) // 2) * 2)
                         rh = max(64, (int(round(h * 0.74)) // 2) * 2)
@@ -3049,15 +3460,15 @@ def handle_request(req: dict) -> dict:
                             os.remove(tmp_vo)
                         except OSError:
                             pass
-                    elif has_metal:
+                    elif IMAGE_ACC and IMAGE_ACC.available:
                         tmp_vo = os.path.join(SHM_DIR, f"_vo_strict_{f:04d}.tga")
                         set_rna_if_changed(scene.render, "resolution_x", w)
                         set_rna_if_changed(scene.render, "resolution_y", h)
                         set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW')
                         scene.render.filepath = tmp_vo
                         bpy.ops.render.render(write_still=True)
-                        arr_u8 = METAL_ACC.load_png_rgba8(tmp_vo)
-                        METAL_ACC.save_png_rgba8(fpath, arr_u8)
+                        arr_u8 = IMAGE_ACC.load_png_rgba8(tmp_vo)
+                        IMAGE_ACC.save_png_rgba8(fpath, arr_u8)
                         try:
                             os.remove(tmp_vo)
                         except OSError:
@@ -3082,7 +3493,7 @@ def handle_request(req: dict) -> dict:
                         max(b[2] for b in rois_cur),
                         max(b[3] for b in rois_cur),
                     )
-                    has_metal = bool(ACCEL and ACCEL.available and getattr(ACCEL, "fast_tga_io", False))
+                    has_metal = bool(IMAGE_ACC and IMAGE_ACC.available)
                     if idx == 0 or (STATE["video_cache"]["rgba8"] is None and STATE["video_cache"]["rgba_f32"] is None):
                         set_rna_if_changed(scene.render, "use_border", False)
                         set_rna_if_changed(scene.render, "use_crop_to_border", False)
@@ -3104,15 +3515,15 @@ def handle_request(req: dict) -> dict:
                                 os.remove(tmp_f0)
                             except OSError:
                                 pass
-                        elif has_metal:
+                        elif IMAGE_ACC and IMAGE_ACC.available:
                             tmp_f0 = os.path.join(SHM_DIR, f"_f0_s_{f:04d}.tga")
                             set_rna_if_changed(scene.render, "resolution_x", w)
                             set_rna_if_changed(scene.render, "resolution_y", h)
                             set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW')
                             scene.render.filepath = tmp_f0
                             bpy.ops.render.render(write_still=True)
-                            arr0 = METAL_ACC.load_png_rgba8(tmp_f0)
-                            METAL_ACC.save_png_rgba8(fpath, arr0)
+                            arr0 = IMAGE_ACC.load_png_rgba8(tmp_f0)
+                            IMAGE_ACC.save_png_rgba8(fpath, arr0)
                             update_frame_cache(STATE["video_cache"], scene, arr0, w, h, f, quality_mode, samples, fpath)
                             try:
                                 os.remove(tmp_f0)
@@ -3147,7 +3558,7 @@ def handle_request(req: dict) -> dict:
                             verify_rendered_output(fpath, w, h)
                             update_frame_cache(STATE["video_cache"], scene, fpath, w, h, f, quality_mode, samples, fpath)
                         else:
-                            use_crop = True if has_metal else (not bool(scene.use_nodes))
+                            use_crop = (True if METAL_ACC else (not bool(scene.use_nodes)))
                             need_spill = bool(scene.use_nodes) and use_crop and (not bool(scene.render.film_transparent))
                             set_rna_if_changed(scene.render, "use_border", True)
                             set_rna_if_changed(scene.render, "use_crop_to_border", use_crop)
@@ -3155,7 +3566,7 @@ def handle_request(req: dict) -> dict:
                             set_rna_if_changed(scene.render, "border_min_y", u_roi[1])
                             set_rna_if_changed(scene.render, "border_max_x", u_roi[2])
                             set_rna_if_changed(scene.render, "border_max_y", u_roi[3])
-                            set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW' if has_metal else 'PNG')
+                            set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW' if IMAGE_ACC and IMAGE_ACC.available else 'PNG')
                             ext_p = ".tga" if has_metal else ".png"
                             patch_path = os.path.join(SHM_DIR if has_metal else sub_dir, f"_vpatch_{f:04d}{ext_p}")
                             scene.render.filepath = patch_path
@@ -3339,7 +3750,7 @@ def handle_request(req: dict) -> dict:
             set_rna_if_changed(scene.render, "resolution_percentage", 100)
             set_rna_if_changed(scene.render.image_settings, "file_format", 'PNG')
             scene.render.filepath = out_path
-            bpy.ops.render.render(write_still=True)
+            render_png_native(scene, out_path)
 
             def _load_exr_topdown(prefix_s: str):
                 matches = [f for f in os.listdir(tmp_dir) if f.startswith(prefix_s + "_") and f.endswith(".exr")]
@@ -3493,7 +3904,7 @@ def handle_request(req: dict) -> dict:
         set_rna_if_changed(scene.render, "border_max_y", q_box[3])
         set_rna_if_changed(scene.render.image_settings, "file_format", 'PNG')
         scene.render.filepath = out_path
-        bpy.ops.render.render(write_still=True)
+        render_png_native(scene, out_path)
         area_frac = round((q_box[2] - q_box[0]) * (q_box[3] - q_box[1]), 4)
         return {
             "ok": True, "op": "focus_crop", "obj": target_obj,
@@ -3513,16 +3924,20 @@ def handle_request(req: dict) -> dict:
         cols = int(req.get("cols", 3))
         out_path = _safe_resolve_output_path(req.get("out", "batch_variants_atlas.png"))
 
-        # Ensure shared static base frame is cached once
-        valid, _ = validate_still_cache_for_roi(scene, w, h, scene.frame_current, "strict", samples, False)
-        if not valid:
-            base_p = os.path.join(SHM_DIR, "_bv_base.png")
-            _execute_full_cycles_render(scene, w, h, scene.frame_current, base_p, {"samples": samples}, quality_mode="strict")
-            try:
-                os.remove(base_p)
-            except OSError:
-                pass
-        base_snapshot = STATE["still_cache"]["rgba8"].copy()
+        native_material_only = bool(NVIDIA_ACC and NVIDIA_ACC.available) and all(
+            any(k in var for k in ("color", "roughness", "metallic")) for var in variants)
+        base_snapshot = None
+        if not native_material_only:
+            # Transform-only ROI candidates need an original-scene base; full frames do not.
+            valid, _ = validate_still_cache_for_roi(scene, w, h, scene.frame_current, "strict", samples, False)
+            if not valid:
+                base_p = os.path.join(SHM_DIR, "_bv_base.png")
+                _execute_full_cycles_render(scene, w, h, scene.frame_current, base_p, {"samples": samples}, quality_mode="strict")
+                try:
+                    os.remove(base_p)
+                except OSError:
+                    pass
+            base_snapshot = STATE["still_cache"]["rgba8"].copy()
 
         tiles = []
         variant_meta = []
@@ -3534,39 +3949,82 @@ def handle_request(req: dict) -> dict:
             orig_loc = o.location.copy()
             orig_rot = o.rotation_euler.copy()
             orig_mat = o.active_material
+            orig_data = o.data
+            orig_materials = tuple(o.data.materials)
+            slot_index = o.active_material_index
+            orig_link = o.material_slots[slot_index].link if o.material_slots else None
+            temp_mat = None
+            final_mat = None
             try:
-                pre_roi = project_single_object_roi(scene, obj_name, pad=0.04)
+                # A candidate owns its shader; changing it must not mutate the scene or another candidate.
+                if orig_mat is not None and any(k in var for k in ("color", "roughness", "metallic")):
+                    temp_mat = orig_mat.copy()
+                    slot = o.material_slots[slot_index]
+                    slot.link = 'OBJECT'
+                    slot.material = temp_mat
+                pre_roi = None if native_material_only else project_single_object_roi(scene, obj_name, pad=0.04)
                 if any(k in var for k in ("dx", "dy", "dz")):
                     o.location.x += float(var.get("dx", 0.0))
                     o.location.y += float(var.get("dy", 0.0))
                     o.location.z += float(var.get("dz", 0.0))
-                if "color" in var:
-                    handle_request({"op": "set_material", "obj": obj_name, "color": var["color"], "roughness": var.get("roughness", 0.35), "metallic": var.get("metallic", 0.0)})
+                material_edit = any(k in var for k in ("color", "roughness", "metallic"))
+                if material_edit:
+                    edit = {"op": "set_material", "obj": obj_name}
+                    if "color" in var:
+                        edit.update(base_color=var["color"], roughness=var.get("roughness", 0.35), metallic=var.get("metallic", 0.0))
+                    for key in ("roughness", "metallic"):
+                        if key in var:
+                            edit[key] = var[key]
+                    material_result = handle_request(edit)
+                    if not material_result.get("ok"):
+                        raise RuntimeError(str(material_result))
                 bpy.context.view_layer.update()
                 STATE["dirty_objects"].add(obj_name)
                 if pre_roi:
                     STATE["dirty_pre_rois"][obj_name] = pre_roi
-                STATE["still_cache"]["rgba8"] = base_snapshot.copy()
+                material_full = bool(NVIDIA_ACC and NVIDIA_ACC.available and material_edit)
+                if not material_full:
+                    STATE["still_cache"]["rgba8"] = base_snapshot.copy()
                 r_v = handle_request({
-                    "op": "render", "mode": "cycles_roi", "quality_mode": "strict",
-                    "output_format": "shm", "w": w, "h": h, "samples": samples, "out": f"_bv_{idx}.png",
+                    "op": "render", "mode": ("cycles_opt" if material_full else "cycles_roi"),
+                    "quality_mode": "strict", "output_format": "shm", "w": w, "h": h,
+                    "samples": samples, "cache_frame": not material_full, "out": f"_bv_{idx}.png",
                 })
                 assert r_v.get("ok"), r_v
-                tiles.append(STATE["still_cache"]["rgba8"].copy())
-                variant_meta.append({"index": idx + 1, "label": var.get("label", f"V{idx+1}"), "ms": r_v.get("ms")})
+                if material_full:
+                    tiles.append(np.ndarray((h, w, 4), dtype=np.uint8, buffer=STATE["shm_block"].buf).copy())
+                else:
+                    tiles.append(STATE["still_cache"]["rgba8"].copy())
+                variant_meta.append({"index": idx + 1, "label": var.get("label", f"V{idx+1}"), "mode": r_v.get("mode"), "ms": r_v.get("ms")})
             finally:
                 o.location = orig_loc
                 o.rotation_euler = orig_rot
-                o.active_material = orig_mat
+                final_mat = o.active_material
+                if o.data is not orig_data:
+                    o.data = orig_data
+                if orig_link is not None and slot_index < len(o.material_slots):
+                    slot = o.material_slots[slot_index]
+                    slot.link = orig_link
+                    slot.material = orig_mat
+                if orig_mat is None:
+                    o.data.materials.clear()
+                    for original_material in orig_materials:
+                        o.data.materials.append(original_material)
+                for candidate_mat in {temp_mat, final_mat}:
+                    if candidate_mat is not None and candidate_mat is not orig_mat and candidate_mat.users == 0:
+                        bpy.data.materials.remove(candidate_mat)
                 bpy.context.view_layer.update()
-                STATE["still_cache"]["rgba8"] = base_snapshot.copy()
+                if base_snapshot is not None:
+                    STATE["still_cache"]["rgba8"] = base_snapshot.copy()
                 STATE["dirty_objects"].clear()
+                STATE["pre_visibility"].clear()
                 STATE["dirty_pre_rois"].clear()
 
         atlas = pack_contact_sheet_rgba8(tiles, cols=cols)
         ACCEL.save_png_rgba8(out_path, atlas)
         return {
             "ok": True, "op": "batch_variants", "num_variants": len(tiles),
+            "base_frame_required": not native_material_only,
             "atlas_res": f"{atlas.shape[1]}x{atlas.shape[0]}", "variants": variant_meta,
             "path": out_path, "ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
@@ -3627,7 +4085,7 @@ def handle_request(req: dict) -> dict:
             set_rna_if_changed(scene.render, "resolution_percentage", 100)
             set_rna_if_changed(scene.render.image_settings, "file_format", 'PNG')
             scene.render.filepath = out_path
-            bpy.ops.render.render(write_still=True)
+            render_png_native(scene, out_path)
 
             def _load_mm_exr(pfx: str):
                 ms = [f for f in os.listdir(tmp_dir) if f.startswith(pfx + "_") and f.endswith(".exr")]
@@ -3640,7 +4098,7 @@ def handle_request(req: dict) -> dict:
             n_arr = _load_mm_exr("Normal")
             ob_arr = _load_mm_exr("IndexOB")
 
-            rgb_u8 = METAL_ACC.load_png_rgba8(out_path) if (METAL_ACC and METAL_ACC.available) else apply_linear_hdr_postprocess(hdr_arr, tonemap="agx")
+            rgb_u8 = IMAGE_ACC.load_png_rgba8(out_path) if (IMAGE_ACC and IMAGE_ACC.available) else apply_linear_hdr_postprocess(hdr_arr, tonemap="agx")
             depth_m = np.ascontiguousarray(z_arr[:, :, 0], dtype=np.float32) if z_arr is not None else np.zeros((h, w), dtype=np.float32)
             normal_xyz = np.ascontiguousarray(n_arr[:, :, :3], dtype=np.float32) if n_arr is not None else np.zeros((h, w, 3), dtype=np.float32)
             mask_id = np.ascontiguousarray(np.rint(ob_arr[:, :, 0]), dtype=np.int32) if ob_arr is not None else np.zeros((h, w), dtype=np.int32)
@@ -3692,7 +4150,27 @@ def handle_request(req: dict) -> dict:
         os.makedirs(out_dir_abs, exist_ok=True)
 
         frames = list(range(f_start, f_end + 1))
+        if not frames:
+            raise ValueError("frame_end must be >= frame_start")
         kf_frames = sorted(set([frames[0], frames[-1]] + frames[::stride]))
+        nvidia_policy = os.environ.get("AR_NVIDIA_REPROJECTION", "strict").lower()
+        if nvidia_policy not in ("strict", "experimental"):
+            raise ValueError("AR_NVIDIA_REPROJECTION must be strict or experimental")
+        if NVIDIA_ACC and NVIDIA_ACC.available and nvidia_policy == "strict":
+            # Multimodal depth for every frame plus approximate warping is slower and
+            # can miss the quality gate. Native full frames preserve scene effects.
+            paths = []
+            for fnum in frames:
+                scene.frame_set(fnum)
+                fp = os.path.join(out_dir_abs, f"frame_{fnum:04d}.png")
+                _execute_full_cycles_render(scene, w, h, fnum, fp,
+                                            {"samples": samples, "cache_frame": False}, quality_mode="strict")
+                paths.append(fp)
+            return {"ok": True, "op": "render_moving_camera_reproj", "res": f"{w}x{h}",
+                    "effective_mode": "nvidia_native_full_sequence", "quality_mode": "strict",
+                    "reprojection_enabled": False,
+                    "reproj_stats": [{"frame": f, "effective_mode": "full_native"} for f in frames if f not in kf_frames],
+                    "frame_paths": paths, "ms": round((time.perf_counter() - t0) * 1000., 2)}
         cam = scene.camera
         # Pinhole intrinsics from Blender camera
         sensor_w = float(cam.data.sensor_width)
@@ -3767,7 +4245,7 @@ def handle_request(req: dict) -> dict:
                     set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW')
                     scene.render.filepath = pp
                     bpy.ops.render.render(write_still=True)
-                    patch_u8 = METAL_ACC.load_png_rgba8(pp) if (METAL_ACC and METAL_ACC.available) else None
+                    patch_u8 = IMAGE_ACC.load_png_rgba8(pp) if (IMAGE_ACC and IMAGE_ACC.available) else None
                     if patch_u8 is not None:
                         x0 = int(round(hb[0] * w))
                         y0 = h - int(round(hb[3] * h))
@@ -3850,7 +4328,7 @@ def handle_request(req: dict) -> dict:
             set_rna_if_changed(scene.render, "resolution_x", w)
             set_rna_if_changed(scene.render, "resolution_y", h)
             set_rna_if_changed(scene.render, "resolution_percentage", 100)
-            has_metal = bool(ACCEL and ACCEL.available and getattr(ACCEL, "fast_tga_io", False))
+            has_metal = bool(IMAGE_ACC and IMAGE_ACC.available)
             base_tmp = os.path.join(tmp_dir, "pilot_base.tga" if has_metal else "pilot_base.png")
             set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW' if has_metal else 'PNG')
             scene.render.filepath = base_tmp
@@ -3945,6 +4423,7 @@ def handle_request(req: dict) -> dict:
         return res_af
 
     if op == "shutdown":
+        release_frame_shm()
         return {"ok": True, "op": "shutdown", "ms": 0.0}
 
     return {"ok": False, "error": f"Unknown op: {op}"}
@@ -3968,9 +4447,9 @@ def main():
     native_tag = (
         f"MetalNative=ON(RT={'ON' if METAL_ACC.supports_rt else 'OFF'},Dev={METAL_ACC.device_name})"
         if (METAL_ACC and METAL_ACC.available)
-        else "MetalNative=Fallback"
+        else ("NvidiaNative=ON(CUDA image compositor)" if NVIDIA_ACC and NVIDIA_ACC.available else "NativeImage=NumPyFallback")
     )
-    print(f"[AgentRender:Blender v4.0] {HOST}:{PORT} | {native_tag} | Objects={len(bpy.context.scene.objects)} | Out={OUT_DIR}", flush=True)
+    print(f"[AgentRender:Blender v{__version__}] {HOST}:{PORT} | {native_tag} | Objects={len(bpy.context.scene.objects)} | Out={OUT_DIR}", flush=True)
     try:
         shutdown_now = False
         while not shutdown_now:

@@ -1,13 +1,13 @@
 {
   "FileVersion": 3,
-  "Version": 1,
-  "VersionName": "5.2.0",
+  "Version": 2,
+  "VersionName": "5.3.0-alpha.1",
   "FriendlyName": "AgentRender UE5 Zero-Copy Accelerator",
   "Description": "Zero-disk unified-memory GPU RenderTarget readback for AgentRender AI-Native Rendering Engine.",
   "Category": "Rendering",
   "CreatedBy": "AgentRender Authors",
   "CanContainContent": false,
-  "IsBetaVersion": false,
+  "IsBetaVersion": true,
   "Installed": false,
   "Modules": [
     {
