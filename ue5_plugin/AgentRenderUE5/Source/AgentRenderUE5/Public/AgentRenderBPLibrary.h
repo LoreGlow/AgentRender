@@ -29,6 +29,10 @@ public:
     UFUNCTION(BlueprintCallable, Category = "AgentRender")
     static void ConfigureAINativeShowFlags(USceneCaptureComponent2D* CaptureComp, int32 Tier);
 
+    /** Use one static time and sample index for opted-in captures in this editor session. Disable before motion. */
+    UFUNCTION(BlueprintCallable, Category = "AgentRender")
+    static void SetStillSampleIndex(USceneCaptureComponent2D* CaptureComp, bool bEnabled);
+
     /**
      * Enables or disables UE 5.9 Hardware Path Tracing on a SceneCaptureComponent2D.
      */

@@ -7,7 +7,7 @@ cuda_arch="${AR_CUDA_ARCH:-compute_75}"
 native_tmp="$(mktemp "${native_dir}/.cuda_build_XXXXXX.so")"
 trap 'rm -f -- "$native_tmp"' EXIT
 extra=()
-if [[ ${AR_LIBDEFLATE:-0} == 1 ]]; then extra=(-DAR_LIBDEFLATE -l:libdeflate.so.0); fi
+if [[ ${AR_LIBDEFLATE:-0} == 1 ]]; then extra=(-DAR_LIBDEFLATE -l:libdeflate.so.0 -lz); fi
 "${cuda_home}/bin/nvcc" -O3 -std=c++17 --shared -Xcompiler=-fPIC \
   -arch="${cuda_arch}" --cudart=shared \
   "${native_dir}/agentrender_cuda.cu" -lpng "${extra[@]}" \

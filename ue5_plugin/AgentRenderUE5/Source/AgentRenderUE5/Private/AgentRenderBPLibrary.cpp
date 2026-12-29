@@ -5,6 +5,9 @@
 #include "Engine/TextureRenderTarget2D.h"
 #include "TextureResource.h"
 #include "RHI.h"
+#include "SceneView.h"
+#include "SceneViewExtension.h"
+#include "HAL/IConsoleManager.h"
 #include "RHIGPUReadback.h"
 #include "RenderingThread.h"
 #include "Async/ParallelFor.h"
@@ -31,6 +34,59 @@
 
 namespace
 {
+    // Only attached to capture components explicitly marked as static by the caller.
+    class FStillSample final : public ISceneViewExtension
+    {
+    public:
+        TOptional<uint32> Number;
+        uint64 Counter = 0;
+        FGameTime StillTime;
+        virtual void SetupViewFamily(FSceneViewFamily& Family) override
+        {
+            if (!Number.IsSet())
+            {
+                Number = Family.FrameNumber;
+                Counter = Family.FrameCounter;
+                StillTime = Family.Time;
+            }
+            Family.FrameNumber = Number.GetValue();
+            Family.FrameCounter = Counter;
+            Family.Time = StillTime;
+        }
+        virtual void SetupView(FSceneViewFamily&, FSceneView& View) override
+        {
+            View.OverrideFrameIndexValue = 0u;
+            View.OverrideOutputFrameIndexValue = 0u;
+        }
+    };
+    TSharedPtr<FStillSample, ESPMode::ThreadSafe> GStillSample;
+
+#if PLATFORM_LINUX
+    TAutoConsoleVariable<int32> CVarARReadbackFence(
+        TEXT("ar.ReadbackFence"), 0,
+        TEXT("Use the Vulkan staging copy fence instead of waiting for unrelated GPU work."),
+        ECVF_RenderThreadSafe);
+#endif
+
+    void WaitForCopy(FRHICommandListImmediate& Cmd, FRHIGPUTextureReadback& Readback)
+    {
+#if PLATFORM_LINUX
+        if (CVarARReadbackFence.GetValueOnRenderThread() && IsVulkanPlatform(GMaxRHIShaderPlatform))
+        {
+            if (!Readback.IsReady())
+            {
+                Cmd.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
+                Readback.Wait(Cmd, Readback.GetLastCopyGPUMask());
+            }
+            if (Readback.IsReady())
+            {
+                return;
+            }
+        }
+#endif
+        Cmd.SubmitAndBlockUntilGPUIdle();
+    }
+
     constexpr int32 kNumReadbackSlots = 3; // 0, 1 = async ping-pong; 2 = fast synchronous direct-lock readback
     TUniquePtr<FRHIGPUTextureReadback> GAsyncReadbacks[kNumReadbackSlots];
     FIntPoint GAsyncReadbackSizes[kNumReadbackSlots] = { FIntPoint::ZeroValue, FIntPoint::ZeroValue, FIntPoint::ZeroValue };
@@ -141,6 +197,20 @@ void UAgentRenderBPLibrary::SetUnthrottledOffscreenMode()
         PerfSettings->bThrottleCPUWhenNotForeground = false;
         PerfSettings->PostEditChange();
     }
+}
+
+void UAgentRenderBPLibrary::SetStillSampleIndex(USceneCaptureComponent2D* CaptureComp, bool bEnabled)
+{
+    if (!CaptureComp || !IsInGameThread()) { return; }
+    if (!GStillSample.IsValid())
+    {
+        if (!bEnabled) { return; }
+        GStillSample = MakeShared<FStillSample, ESPMode::ThreadSafe>();
+    }
+    CaptureComp->SceneViewExtensions.RemoveAll([](const auto& Weak) {
+        return Weak.Pin().Get() == GStillSample.Get();
+    });
+    if (bEnabled) { CaptureComp->SceneViewExtensions.Add(GStillSample); }
 }
 
 void UAgentRenderBPLibrary::ConfigureAINativeShowFlags(USceneCaptureComponent2D* CaptureComp, int32 Tier)
@@ -255,7 +325,7 @@ bool UAgentRenderBPLibrary::ReadRenderTargetToPtr(
             constexpr int32 SyncSlot = 2;
             EnsureReadbackSlot(SyncSlot, Width, Height);
             GAsyncReadbacks[SyncSlot]->EnqueueCopy(RHICmdList, Tex);
-            RHICmdList.SubmitAndBlockUntilGPUIdle();
+            WaitForCopy(RHICmdList, *GAsyncReadbacks[SyncSlot]);
             int32 RowPitchInPixels = 0;
             int32 BufferHeight = 0;
             void* MappedData = GAsyncReadbacks[SyncSlot]->Lock(RowPitchInPixels, &BufferHeight);
@@ -394,11 +464,11 @@ bool UAgentRenderBPLibrary::ResolveReadbackToPtr(
     ENQUEUE_RENDER_COMMAND(AR_ResolveGPUReadback)(
         [Slot, Width, Height, Dst, bForceOpaqueAlpha, &bSuccess](FRHICommandListImmediate& RHICmdList)
         {
-            if (!GAsyncReadbacks[Slot].IsValid())
+            if (!GAsyncReadbacks[Slot].IsValid() || GAsyncReadbackSizes[Slot] != FIntPoint(Width, Height))
             {
                 return;
             }
-            RHICmdList.SubmitAndBlockUntilGPUIdle();
+            WaitForCopy(RHICmdList, *GAsyncReadbacks[Slot]);
             int32 RowPitchInPixels = 0;
             int32 BufferHeight = 0;
             void* MappedData = GAsyncReadbacks[Slot]->Lock(RowPitchInPixels, &BufferHeight);

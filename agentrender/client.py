@@ -471,6 +471,7 @@ class AgentRenderClient:
                 req["out"] = out
             if decision.tier == "cycles_roi":
                 req["objs"] = sorted(self.state.dirty_objects)
+            if decision.tier in ("cycles_opt", "cycles_roi"):
                 req["guard_local_edit"] = True
 
             resp = self._call(req)

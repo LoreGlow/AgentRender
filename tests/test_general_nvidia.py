@@ -98,3 +98,49 @@ def test_borrow_and_copy_view_batch(count):
     finally:
         block.close()
         block.unlink()
+
+
+def test_combined_only_restores_after_cancel_and_preserves_dependencies():
+    from agentrender.nvidia_profiles import combined_only
+    layer = Obj(use=True, use_pass_combined=True, use_pass_z=True, use_pass_normal=True, use_pass_diffuse_color=True,
+                use_pass_vector=True, use_pass_emit=False, is_property_readonly=lambda k: False)
+    render = Obj(use_compositing=True, use_multiview=False, use_freestyle=False, use_sequencer=False)
+    scene = Obj(use_nodes=False, render=render, view_layers=[layer], animation_data=None, library=None)
+    with pytest.raises(RuntimeError, match="cancel"):
+        with combined_only(scene, True) as count:
+            assert count == 2 and not layer.use_pass_normal and not layer.use_pass_diffuse_color
+            assert layer.use_pass_z and layer.use_pass_vector and layer.use_pass_combined and not layer.use_pass_emit
+            raise RuntimeError("cancel")
+    assert layer.use_pass_normal and layer.use_pass_diffuse_color
+    with combined_only(scene, False) as count:
+        assert count == 0
+    for owner, attr in [(scene, "use_nodes"), (render, "use_freestyle"), (render, "use_multiview")]:
+        setattr(owner, attr, True)
+        with combined_only(scene, True) as count:
+            assert count == 0
+        setattr(owner, attr, False)
+    curve = Obj(data_path="view_layers[0].use_pass_z")
+    scene.animation_data = Obj(nla_tracks=[], drivers=[], action=Obj(fcurves=[curve]))
+    with combined_only(scene, True) as count:
+        assert count == 0
+    curve.data_path = "cycles.seed"
+    with combined_only(scene, True) as count:
+        assert count == 2
+    render.use_sequencer = True
+    scene.sequence_editor = Obj(strips=[])
+    with combined_only(scene, True) as count:
+        assert count == 2
+    scene.sequence_editor.strips.append(Obj())
+    with combined_only(scene, True) as count:
+        assert count == 0
+
+
+def test_pixel_borders_survive_float32_truncation():
+    from agentrender.nvidia_profiles import pixel_border
+    for w, h in ((723, 513), (960, 540), (1920, 1080), (4093, 2161), (16384, 16383)):
+        dims = np.array([w, h, w, h], dtype=np.float64)
+        for y in [0, 1, 224, h-1, *range(2, h, 29)]:
+            edges = (w//4, y, w, h)
+            border = pixel_border(np.asarray(edges)/dims, w, h)
+            assert np.array_equal((np.float32(border)*dims).astype(int), edges)
+            assert np.array_equal((np.float32(border)*dims.astype(np.float32)).astype(int), edges)

@@ -9,6 +9,7 @@ import sys
 
 import numpy as np
 
+from .platform_utils import cuda_library
 from .native_bridge import _validate_nonempty_path, _validate_rgba8_array
 
 
@@ -23,7 +24,7 @@ class NvidiaNativeAccelerator:
         self._lib = None
         if sys.platform != "linux":
             return
-        path = os.path.join(os.path.dirname(__file__), "native", "libagentrender_cuda.so")
+        path = cuda_library()
         try:
             lib = ctypes.CDLL(path)
             ptr = ctypes.POINTER(ctypes.c_uint8)

@@ -299,7 +299,25 @@ class TestAgentRenderV4Audited(unittest.TestCase):
                 self.assertEqual(r_640_raw["res"], "640x360")
                 self.assertEqual(_im_size(r_640_raw["path"]), (640, 360))
 
-                # Now same resolution 640x360 local edit MUST execute genuine `cycles_roi`!
+                # CUDA auto guards correctly reject this shadow-casting fixture.
+                # Keep the real patch and alpha assertions by also exercising
+                # explicit ROI with a fresh, unguarded base and a new edit.
+                def check_patch_request(result, w, h, name):
+                    self.assertTrue(result["ok"], result)
+                    self.assertEqual(_im_size(result["path"]), (w, h))
+                    if info0["accelerator"] != "cuda":
+                        self.assertEqual(result["routed_tier"], "cycles_roi")
+                        return result
+                    self.assertEqual(result["routed_tier"], "cycles_opt")
+                    self.assertTrue(result["roi_promoted_to_full"])
+                    self.assertIn(result["promotion_reason"], (
+                        "secondary_rays", "denoiser", "compositor", "dependent_geometry",
+                    ))
+                    opts = dict(w=w, h=h, samples=6)
+                    self.assertTrue(cli.render_explicit("cycles_opt", out=name+"_base.png", **opts)["ok"])
+                    self.assertTrue(cli.move("Cube_2", dx=.04)["ok"])
+                    return cli.render_explicit("cycles_roi", out=name+"_patch.png", **opts)
+
                 dispatch_tool_call(cli, "move_object", {"obj": "Cube_2", "dz": 0.15})
                 r_640_roi = dispatch_tool_call(cli, "render_auto", {
                     "intent": "LOCAL_EDIT",
@@ -308,8 +326,9 @@ class TestAgentRenderV4Audited(unittest.TestCase):
                     "samples": 6,
                     "out": "p1_640_roi.png",
                 })
+                r_640_roi = check_patch_request(r_640_roi, 640, 360, "opaque")
                 self.assertTrue(r_640_roi["ok"])
-                self.assertEqual(r_640_roi["routed_tier"], "cycles_roi")
+                self.assertEqual(r_640_roi["mode"], "cycles_roi")
                 self.assertFalse(r_640_roi.get("roi_promoted_to_full", False))
                 self.assertEqual(_im_size(r_640_roi["path"]), (640, 360))
 
@@ -360,8 +379,10 @@ class TestAgentRenderV4Audited(unittest.TestCase):
                     "samples": 6,
                     "out": "alpha_roi.png",
                 })
+                r_alpha_roi = check_patch_request(r_alpha_roi, 320, 180, "alpha")
                 self.assertTrue(r_alpha_roi["ok"])
-                self.assertEqual(r_alpha_roi["routed_tier"], "cycles_roi")
+                self.assertEqual(r_alpha_roi["mode"], "cycles_roi")
+                self.assertFalse(r_alpha_roi.get("roi_promoted_to_full", False))
                 arr_ar = np.asarray(Image.open(r_alpha_roi["path"]).convert("RGBA"))
                 self.assertEqual(int(arr_ar[0, 0, 3]), 0)  # Sky remains transparent after ROI composite!
                 self.assertGreater(int(np.max(arr_ar[:, :, 3])), 200)  # Foreground cubes remain opaque!

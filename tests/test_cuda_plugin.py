@@ -40,3 +40,19 @@ def test_cuda_registered_lanczos_writes_output_buffer(tmp_path):
     dst = plugin.get_scratch_rgba8(16, 16)
     plugin.lanczos3_upsample_file(path, '', 16, 16, out_buf=dst)
     np.testing.assert_array_equal(plugin._array(dst), np.full((16,16,4), [10,20,30,255],np.uint8))
+
+
+@pytest.mark.parametrize("w,h", [(1, 1), (511, 383), (513, 385), (1921, 1081)])
+def test_png_sub_stripes_match_rgba(tmp_path, monkeypatch, w, h):
+    from PIL import Image
+    plugin = CUDAAcceleratorPlugin()
+    if not plugin.available:
+        pytest.skip(plugin.unavailable_reason)
+    monkeypatch.setenv("AR_CUDA_PNG_COMPRESSION", "1")
+    rgba = np.random.default_rng(823).integers(0, 256, size=(h, w, 4), dtype=np.uint8)
+    path = tmp_path/"striped.png"
+    plugin.save_png_rgba8(str(path), rgba)
+    with Image.open(path) as im:
+        im.verify()
+    with Image.open(path) as im:
+        np.testing.assert_array_equal(np.asarray(im), rgba)

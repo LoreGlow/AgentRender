@@ -1,0 +1,5 @@
+include docs/LOCAL_BUILDS.md
+prune ue5_plugin
+prune benchmark_suite
+global-exclude *.so *.so.* *.dll *.dylib *.metallib *.exe *.patch *.diff *.blend *.uproject *.uplugin
+exclude tests/test_release_gate.py

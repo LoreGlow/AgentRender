@@ -22,6 +22,28 @@ rgba = cli.read_shm_frame(image)
 
 The same transform_many tool is available via the shared MCP and model tool registry. It accepts 1–512 ordered operations using the existing transform units and axes. Use unique names in the active scene. The service checks inputs and resolves names before moving objects. Blender uses local coordinates and UE uses world locations. In UE, static mesh components become movable as with individual edits. A runtime error can leave a partial edit. Reinspect before retrying. For driven objects, simulation, constraints, intermediate collisions or observations, use separate edits. The batch deliberately invalidates the ROI base. For a single local change use the existing move and guarded local_edit paths.
 
+## Repeated Cycles renders and single edits
+
+On Linux with OptiX, a BVH mode change discards the previous session. Strict renders complete the transition frame without persistence, then enable it on the next frame. Other profiles can reuse the new session immediately. The opt-in stable BVH flag remains off by default. A retained session can use more VRAM between requests.
+
+For NVIDIA native color output, `render_nvidia`, guarded `render_auto` and `render_animation_batch` can temporarily omit extra light, normal and index passes. The response reports the number in `omitted_passes`. Active compositing, nonempty video strips, multiview, Freestyle, render or frame handlers and unsupported animation dependencies keep the original settings. Depth, motion vectors, denoising and custom AOVs are preserved. Set `AR_KEEP_PASSES=1` before starting the daemon if an external tool consumes Render Result. Restoring settings does not recreate omitted buffers.
+
+```python
+settings = dict(w=1920, h=1080, samples=32)
+base = cli.render_nvidia("balanced", **settings)
+if not base["ok"]:
+    raise RuntimeError(base)
+edit = cli.move(prop_name, dx=0.1)
+if not edit["ok"]:
+    raise RuntimeError(edit)
+result = cli.render_nvidia("balanced", local_edit=True, **settings)
+if not result["ok"]:
+    raise RuntimeError(result)
+print(result["mode"], result.get("promotion_reason"))
+```
+
+Strict requests always trace a full frame. Balanced and relaxed auto policies check known nonlocal dependencies before computing the old bounds. When a full refresh is inevitable, further edits skip projection until the next full render. Switching to an explicit crop after bounds were skipped also requires a new base. Supply any explicit policy on the base request as well. A camera-only mesh eligible for automatic cropping can use a native patch copy without GPU blending at the full sample budget. A scene with indirect dependencies through custom drivers, shaders or external scripts still needs validation. Request a full view when in doubt.
+
 ## Observe Blender motion
 
 ```python
@@ -63,6 +85,18 @@ with GameViewport(pid) as game:
         age_ms = (time.monotonic_ns() - frame.submitted_ns) / 1e6
         consume(rgb, age_ms)
 ```
+
+For full copies the Linux consumer uses a persistent read-only mapping and up to six copy threads, including the caller. Use `GameViewport(pid, copy_threads=1)` on a CPU-constrained host. The shared lock covers every worker. Returned pixels are owned by the consumer or supplied by the caller.
+
+```python
+with GameViewport(pid) as game:
+    # Exact 480 by 270 crop from a sufficiently large game window.
+    detail = game.read(region=(240, 135, 480, 270))
+    # Every fourth row and column from a later frame, without interpolation.
+    overview = game.read(after=detail.sequence if detail else 0, step=4)
+```
+
+Regions use top-left x, y, width and height. The API also accepts both options together. The output shape is (ceil(height / step), ceil(width / step), 4). Sampling may miss thin features. Request all pixels for a full visual check. These options reduce copying in the client. UE still renders and publishes the full viewport.
 
 Copy RGB if the consumer retains it. Pass out=None on resolution changes. GameViewport.read takes a nonblocking lock and returns the latest complete frame, or None if there is no eligible frame. It can skip intermediate observations. Sequence counts presentation callbacks, publication counts completed exports. The skipped count tracks producer drops, excluding intentional sampling intervals. after_ns filters by render-thread submission time. max_age_ms filters at poll time. Neither proves a game action reached simulation. Use an application-level action acknowledgment before selecting its observation.
 
@@ -117,3 +151,28 @@ bracket = cli.read_shm_frame(r)
 ```
 
 To reproduce, run `python benchmark_suite/probe_iterations.py /path/to/disposable.blend --out /tmp/iterations` with an unused output directory. Run with `--switch-only` to omit exposure and spatial checks, or with `--spatial-only` for placement checks alone. Use `--ue /Game/Maps/Test` and a disposable .uproject to check UE placements only. The Blender test compares two independent daemons and sets the BVH option explicitly. The first two camera positions warm the processes. Remaining positions each use a different focal length. The spatial test compares individual edits and checks, grouped edits with individual checks, and grouped edits with grouped checks. It discards one warm-up pass and keeps six rounds.
+
+
+## Reproduce the paired measurements
+
+Use fresh processes with identical drivers, assets and thread settings. Copy `benchmark_suite/probe_cycles_work.py` into both source trees. Build the NVIDIA library in each checkout. Run the following once in each checkout with the same working directory layout, distinct output directories and an absolute scene path. The probe changes camera and object transforms in memory. Use a disposable trusted copy since a scene can have output file nodes.
+
+```bash
+export AR_NATIVE_BACKEND=nvidia AGENTRENDER_ACCEL=cuda
+# Set SIDE to base or opt in the corresponding checkout.
+"$AR_BLENDER_BIN" -b --disable-autoexec -t 16 "$SCENE" --python-exit-code 3 \
+  -P benchmark_suite/probe_cycles_work.py -- "$RESULTS/model_${SIDE}" 1280 720 8 6
+# After both runs, from the updated checkout
+python benchmark_suite/score_cycles_work.py "$RESULTS"
+```
+
+The trace includes four lens settings, an edit of up to six meshes when available, and a final three-frame relaxed animation. Compare view2 and view3 separately to estimate steady-state cost. Sum elapsed times before dividing. Check image variation, visible edit coverage and the tier verdict for each pair. Keep timeouts and quality failures in the run record. The test calls daemon handlers directly and excludes transport and reading the shared memory on the client.
+
+For a running game, launch with `-ARViewport -ARViewportPipelined` and run the following with a trusted previous version of viewport.py.
+
+```bash
+python benchmark_suite/probe_viewport_regions.py "$GAME_LOG" \
+  --baseline "$BASE/agentrender/viewport.py" --out "$RESULTS/viewport.json"
+```
+
+The probe alternates reader order under an extra shared lock to compare identical publications. The lock can cause missed publications. This measures copy latency only. Use probe_viewport.py for producer overhead and game throughput.

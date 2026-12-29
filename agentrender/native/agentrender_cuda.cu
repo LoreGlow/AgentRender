@@ -150,6 +150,7 @@ void encode(const char* path, const uint8_t* rgba, unsigned w, unsigned h) {
     const int compression = setting ? setting[0] - '0' : 1;
 #ifdef AR_LIBDEFLATE
     if(compression==0){stored_png(path,rgba,w,h);return;}
+    if(compression==1 && parallel_png(path,rgba,w,h)) return;
 #endif
     std::vector<png_bytep> rows(h);
     for (unsigned y=0;y<h;++y) rows[y]=const_cast<png_bytep>(rgba+size_t(y)*w*4);

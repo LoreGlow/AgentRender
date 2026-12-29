@@ -218,3 +218,53 @@ def test_optix_tier_switches_and_exposures(tmp_path, monkeypatch):
     finally:
         cli.shutdown()
         proc.wait(timeout=30)
+
+
+def test_auto_camera_only_edit_and_policy_change(tmp_path, monkeypatch):
+    blender = os.environ.get("AR_BLENDER_BIN")
+    if not blender or not NvidiaNativeAccelerator().available:
+        pytest.skip("Requires Blender and CUDA")
+    scene = tmp_path / "camera_only.blend"
+    setup = """
+import bpy
+s = bpy.context.scene
+s.cycles.use_denoising = False
+s.use_nodes = False
+o = bpy.data.objects["Cube"]
+o.data.materials.clear()
+o.scale *= .18
+for ray in ("shadow", "diffuse", "glossy", "transmission", "volume_scatter"):
+    setattr(o, "visible_" + ray, False)
+s.view_layers[0].use_pass_diffuse_direct = True
+"""
+    subprocess.run([blender, "-b", "--factory-startup", "-t", "8", "--python-expr",
+                    setup + f"bpy.ops.wm.save_as_mainfile(filepath={str(scene)!r})"],
+                   check=True, capture_output=True, timeout=60)
+    monkeypatch.setenv("AR_NATIVE_BACKEND", "nvidia")
+    monkeypatch.delenv("AR_KEEP_PASSES", raising=False)
+    cli, proc = AgentRenderClient.connect_or_spawn(str(scene), port=19940, out_dir=str(tmp_path),
+                                                   auto_compact=False, startup_timeout=120)
+    assert proc is not None
+    opts = dict(w=960, h=540, samples=4)
+    try:
+        for tier in ("balanced", "relaxed"):
+            base = cli.render_nvidia(tier, **opts)
+            assert base["omitted_passes"] >= 1
+            before = cli.read_shm_frame(base)
+            assert cli.move("Cube", dx=.12)["ok"]
+            local = cli.render_nvidia(tier, local_edit=True, **opts)
+            assert local["mode"] == "cycles_roi", local
+            patch = cli.read_shm_frame(local)
+            assert np.any(patch != before)
+            full = cli.read_shm_frame(cli.render_nvidia(tier, **opts))
+            assert np.abs(full.astype(np.int16)-patch).max() <= 1
+        assert cli.set_material("Cube", base_color=[.2, .3, .4])["ok"]
+        assert cli.move("Cube", dx=.1)["ok"]
+        forced = cli.render_nvidia("relaxed", local_edit=True, roi_policy="crop", **opts)
+        assert forced["roi_promoted_to_full"] and forced["promotion_reason"] == "unverified_shader"
+        assert cli.move("Cube", dx=.1)["ok"]
+        explicit = cli.render_nvidia("relaxed", local_edit=True, roi_policy="crop", **opts)
+        assert explicit["mode"] == "cycles_roi", explicit
+    finally:
+        cli.shutdown()
+        proc.wait(timeout=30)

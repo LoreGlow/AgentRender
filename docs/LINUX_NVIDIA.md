@@ -1,16 +1,17 @@
 # Linux / NVIDIA rendering
 
 See [AI feedback on Linux](AI_FEEDBACK_LINUX.md) for bulk placement, Blender animation batches and direct standalone game observations.
-Build the image library from this checkout on the target host. This path uses Cycles OptiX or UE Vulkan for rendering, CUDA for image operations, and CPU PNG encoding. Linux x86-64 requires CUDA Toolkit, a compatible driver, libpng development files, and Python with NumPy and Pillow for the client. UE's embedded Python may use the ctypes backend without NumPy. The optional stored PNG writer uses libdeflate.so.0 and larger files.
+Build the image library from this checkout on the target host. This path uses Cycles OptiX or UE Vulkan for rendering, CUDA for image operations, and CPU PNG encoding. Linux x86-64 requires CUDA Toolkit, a compatible driver, libpng and zlib development files, and Python with NumPy and Pillow for the client. UE's embedded Python may use the ctypes backend without NumPy. The setup command detects libdeflate.so.0 for fast PNG output.
 
 ```bash
 python3 -m pip install -e ".[metrics]"
-AR_LIBDEFLATE=1 bash agentrender/native/build_cuda.sh
-export AR_NATIVE_BACKEND=nvidia AGENTRENDER_ACCEL=cuda AR_CUDA_PNG_COMPRESSION=0
+agentrender setup --auto --check
+agentrender setup --auto
+export AR_NATIVE_BACKEND=nvidia AGENTRENDER_ACCEL=cuda AR_CUDA_PNG_COMPRESSION=1
 export AR_BLENDER_BIN=/path/to/blender
 ```
 
-Omit AR_LIBDEFLATE to build with libpng alone. The default compression level is 1. Levels 1–9 always use libpng. AR_NVIDIA_DENOISER defaults to scene. Check compute_device_type=OPTIX and image_backend=nvidia_cuda on Blender, and accelerator=cuda and cpp_zerocopy=true on UE. UE needs a matching build of ue5_plugin/AgentRenderUE5 installed in the project. No binary is checked into git.
+Set AR_LIBDEFLATE=0 before setup to build with libpng alone. With libdeflate enabled, level 0 stores uncompressed blocks, and the default level 1 can compress large images in parallel. Small images at level 1 and all images at levels 2–9 use libpng. Direct builds with build_cuda.sh require AR_LIBDEFLATE=1 to opt in. AR_NVIDIA_DENOISER defaults to scene. Check accelerator=cuda in the Blender ping response and compute_device_type=OPTIX in GPU diagnostics, and accelerator=cuda and cpp_zerocopy=true on UE. UE needs a matching build of ue5_plugin/AgentRenderUE5 installed in the project. No binary is checked into git.
 
 ## Blender
 

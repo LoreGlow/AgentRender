@@ -1,0 +1,101 @@
+name: AgentRender SDK
+on:
+  workflow_dispatch:
+  push:
+    tags: ['sdk-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install build pytest numpy Pillow
+      - run: python -m pytest -q tests -k 'not test_p0_auditor and not test_blender_cpu_fallback'
+      - run: python -m build
+      - name: Verify source-only release
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            python scripts/check_sdk.py dist --tag "$GITHUB_REF_NAME" > SHA256SUMS
+          else
+            python scripts/check_sdk.py dist > SHA256SUMS
+          fi
+          python -m pip install --no-deps dist/*.whl
+          cd "$RUNNER_TEMP"
+          agentrender build status cuda
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk
+          path: |
+            dist/
+            SHA256SUMS
+
+  gpu:
+    needs: package
+    if: vars.AGENTRENDER_GPU_CI == 'true'
+    runs-on: [self-hosted, linux, x64, agentrender-gpu]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk
+      - name: Verify installed SDK, matched plugins and independent rerenders
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c ../SHA256SUMS)
+          test -x "$AR_BLENDER_BIN"
+          test -f "$AR_NVIDIA_BENCHMARK_CONFIG"
+          export AR_BUILD_HOME="$RUNNER_TEMP/ar-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          python -m pip install --no-deps --no-index --target "$AR_BUILD_HOME/sdk" dist/*.whl
+          export AR_BENCH_PACKAGE="$AR_BUILD_HOME/sdk"
+          unset AR_CUDA_LIB AR_OFFICIAL_ONLY AR_OPTIX_STABLE_BVH AR_KEEP_PASSES
+          python -m agentrender.cli setup --auto
+          python -c 'from agentrender.nvidia_bridge import NvidiaNativeAccelerator as N; assert N().available'
+          python -m pytest -q tests
+          python benchmark_suite/release_gate.py --config "$AR_NVIDIA_BENCHMARK_CONFIG" --out "$AR_BUILD_HOME/check"
+
+  release:
+    needs: [package, gpu]
+    if: github.event_name == 'push' && needs.package.result == 'success' && needs.gpu.result == 'success'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk
+      - run: cd dist && sha256sum -c ../SHA256SUMS
+      - name: Publish SDK and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" =~ (a|b|rc)[0-9]+$ ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --generate-notes "${flags[@]}" dist/*.whl dist/*.tar.gz SHA256SUMS
+
+  pypi:
+    needs: release
+    if: always() && needs.release.result == 'success' && vars.AGENTRENDER_PYPI == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk
+      - run: cd dist && sha256sum -c ../SHA256SUMS
+      - uses: pypa/gh-action-pypi-publish@release/v1

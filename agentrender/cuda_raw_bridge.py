@@ -2,7 +2,7 @@
 import ctypes
 import math
 import os
-from pathlib import Path
+from .platform_utils import cuda_library
 from .accelerators.base import RawRGBA8Buffer
 
 
@@ -14,7 +14,7 @@ class NvidiaRawAccelerator:
         self.device_name = 'NVIDIA CUDA image compositor (device 0)'
         self.unavailable_reason = ''
         try:
-            self.lib = ctypes.CDLL(str(Path(__file__).parent/'native/libagentrender_cuda.so'))
+            self.lib = ctypes.CDLL(cuda_library())
             ptr = ctypes.POINTER(ctypes.c_uint8)
             signatures = {
                 'ar_cuda_init': [],

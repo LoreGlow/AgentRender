@@ -4,7 +4,7 @@
 import argparse, json, os, signal, subprocess, sys, time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("AR_BENCH_PACKAGE") or Path(__file__).resolve().parents[1]).resolve()
 sys.path.insert(0, str(ROOT))
 from agentrender.client import AgentRenderClient
 from PIL import Image
@@ -46,6 +46,61 @@ def handle(req):
         g['STATE']['full_cap_pool'].clear()
         g['STATE']['roi_cap_pool'].clear()
         return {'ok':True,'exposure_ev100':g['STATE'].get('exposure_ev100',1.0),'exposure_shutter':g['STATE'].get('exposure_shutter'),'exposure_fstop':g['STATE'].get('exposure_fstop'),'source':source,'loc':list(g['STATE']['cam_loc']),'rot':list(g['STATE']['cam_rot']),'fov':75}
+    if req.get('op') == 'surface':
+        import os, hashlib
+        cvar='r.Vulkan.ARSurfaceReadback'
+        get=unreal.SystemLibrary.get_console_variable_int_value
+        def set_mode(val):
+            unreal.SystemLibrary.execute_console_command(g['_get_world'](),cvar+' '+str(val))
+            if get(cvar)!=val:
+                raise RuntimeError('Vulkan module not active')
+        state=g['STATE']
+        view=req['view']
+        state['cam_loc'],state['cam_rot'],state['fov_h_deg']=view['location'],view['rotation'],view['fov']
+        w,h=req['res']
+        comp=g['_get_or_create_full_capture'](w,h,0)
+        api=unreal.AgentRenderBPLibrary
+        linear=req['linear']
+        x,y,rw,rh=req['region']
+        n=rw*rh*(16 if linear else 4)
+        buf=ctypes.create_string_buffer(n)
+        def read():
+            ok=api.read_native_region(comp.texture_target,x,y,rw,rh,linear,ctypes.addressof(buf),n)
+            if not ok:
+                raise RuntimeError('Invalid readback')
+        modes=req['modes']
+        results=[]
+        old=get(cvar)
+        try:
+            if req['capture']:
+                for mode in modes:
+                    set_mode(mode)
+                    t=time.perf_counter()
+                    comp.capture_scene()
+                    read()
+                    elapsed=(time.perf_counter()-t)*1000
+                    shot=buf.raw
+                    set_mode(0)
+                    read()
+                    results.append([mode,elapsed,shot==buf.raw,hashlib.sha256(shot).hexdigest()])
+            else:
+                if not api.capture_scene_and_wait(comp):
+                    raise RuntimeError('Capture failed')
+                set_mode(0)
+                read()
+                shot=buf.raw
+                fingerprint=hashlib.sha256(shot).hexdigest()
+                for mode in modes:
+                    set_mode(mode)
+                    t=time.perf_counter()
+                    read()
+                    elapsed=(time.perf_counter()-t)*1000
+                    results.append([mode,elapsed,shot==buf.raw,fingerprint])
+            if len(set(shot[::max(1,n//1000+1)]))<3:
+                raise RuntimeError('Blank reference')
+            return dict(ok=True,results=results,loaded=sorted({s.split()[-1] for s in open('/proc/self/maps') if 'libUnrealEditor-VulkanRHI.so' in s}))
+        finally:
+            set_mode(old)
     if req.get('op')=='transfer_pair':
         import os
         w,h=1920,1080
@@ -55,6 +110,14 @@ def handle(req):
         view=req['view']
         native=g['_safe_resolve_output_path'](req['tag']+'_native.png')
         fast=g['_safe_resolve_output_path'](req['tag']+'_plugin.png')
+        legacy=os.environ.get('AR_BENCH_LEGACY_CUDA')
+        previous=None
+        if legacy:
+            previous=g['_safe_resolve_output_path'](req['tag']+'_previous.png')
+            old_lib=ctypes.CDLL(legacy)
+            old_save=old_lib.ar_cuda_save
+            old_save.argtypes=[ctypes.c_char_p,ctypes.c_void_p,ctypes.c_uint,ctypes.c_uint]
+            old_save.restype=ctypes.c_int
         try:
             state['cam_loc'],state['cam_rot'],state['fov_h_deg']=view['location'],view['rotation'],view['fov']
             start=time.perf_counter()
@@ -63,7 +126,10 @@ def handle(req):
                 raise RuntimeError("Could not synchronize capture")
             capture=1000*(time.perf_counter()-start)
             times={}
-            for name in (['plugin','native'] if req['plugin_first'] else ['native','plugin']):
+            order=['plugin','native'] if req['plugin_first'] else ['native','plugin']
+            if legacy:
+                order.insert(req['ordinal']%3,'previous')
+            for name in order:
                 start=time.perf_counter()
                 if name=='native':
                     unreal.RenderingLibrary.export_render_target(g['_get_world'](),comp.texture_target,
@@ -73,13 +139,18 @@ def handle(req):
                     buf=g['_get_shm_rgba8_view'](w,h)
                     if not plugin.read_render_target_to_ptr(comp.texture_target,ctypes.addressof(buf.buf),w*h*4,True):
                         raise RuntimeError("Plugin readback failed")
-                    g['ACCEL'].save_png_rgba8(fast,buf)
-                    g['_verify_output'](fast,w,h)
+                    if name=='previous':
+                        if old_save(os.fsencode(previous),ctypes.addressof(buf.buf),w,h):
+                            raise RuntimeError("Previous encoder failed")
+                        g['_verify_output'](previous,w,h)
+                    else:
+                        g['ACCEL'].save_png_rgba8(fast,buf)
+                        g['_verify_output'](fast,w,h)
                 times[name]=1000*(time.perf_counter()-start)
         finally:
             state['cam_loc'],state['cam_rot'],state['fov_h_deg']=old
             g['_get_or_create_full_capture'](w,h,0)
-        return dict(ok=True,reference=native,fast=fast,capture_ms=capture,export_ms=times)
+        return dict(ok=True,reference=native,fast=fast,previous=previous,capture_ms=capture,export_ms=times)
     if req.get('op')=='view_reference':
         # Independent reference captures. Native PNG, same-target control, then fresh serial SHM-style readbacks.
         import os
@@ -134,6 +205,8 @@ def handle(req):
         original({'op':'static_capture','profile':'off'})
         g['_set_deterministic_1px_cvars'](req['det'])
         comp=g['_get_or_create_full_capture'](1920,1080,3 if req['det'] else 0)
+        if req.get('pin_static'):
+            unreal.AgentRenderBPLibrary.set_still_sample_index(comp, True)
         for i in range(32):
             if not unreal.AgentRenderBPLibrary.capture_scene_and_wait(comp):
                 raise RuntimeError("Warmup capture failed")
@@ -164,12 +237,17 @@ def benchmark_transfer(call, camera, name, repeats):
     for i in range(repeats + 2):
         for j, view in enumerate(make_views(camera, i)):
             first = bool((3 * i + j) % 2)
-            result = call(dict(op="transfer_pair", view=view, tag=f"{name}_{i}_{j}", plugin_first=first))
+            result = call(dict(op="transfer_pair", view=view, tag=f"{name}_{i}_{j}", plugin_first=first, ordinal=i*3+j))
             if i < 2:
                 continue
             with Image.open(result["reference"]) as ref, Image.open(result["fast"]) as fast:
                 pixels = np.asarray(ref.convert("RGBA"), dtype=np.int16)
                 delta = np.abs(pixels - np.asarray(fast.convert("RGBA"), dtype=np.int16))
+            result["sizes"] = {key: Path(result[key]).stat().st_size for key in ("fast","reference","previous")
+                               if result.get(key)}
+            if result.get("previous"):
+                with Image.open(result["previous"]) as old:
+                    result["previous_delta"] = int(np.abs(pixels-np.asarray(old.convert("RGBA"), dtype=np.int16)).max())
             rows.append(dict(scene=name, batch=i, index=j, view=view, plugin_first=first,
                              max_rgba=int(delta.max()), native_std=float(pixels[:, :, :3].std()), **result))
         print(name, i, len(rows), flush=True)
@@ -209,15 +287,33 @@ def main():
     ap.add_argument("--repeats", type=int, default=5)
     ap.add_argument("--maps", nargs="+", default=["Interior", "Interior_Lightmass"])
     ap.add_argument("--port", type=int, default=9987)
+    ap.add_argument("--project", type=Path, help="Local project with the matching plugin installed")
+    ap.add_argument("--independent", action="store_true", help="Grade fresh full frames and native repeats")
+    ap.add_argument("--pin-static", action="store_true", help="Experimental fixed time for a dedicated static editor session")
     ap.add_argument("--batch", action="store_true")
     ap.add_argument("--settled", action="store_true", help="Compare strict dual and synchronous readback with extended warmup")
     ap.add_argument("--transfer", action="store_true", help="PNG export from one synchronized render target")
     ap.add_argument("--views", action="store_true", help="Native multiview capture without temporal overrides")
+    ap.add_argument("--vulkan", action="store_true", help="Local Vulkan module and benchmark-only plugin required")
+    ap.add_argument("--previous-cuda", type=Path, help="Optional local encoder for paired PNG comparisons")
+    ap.add_argument("--compression", choices=["0", "1"], help="Defaults to 1 for --vulkan and 0 otherwise")
     args = ap.parse_args()
+    if args.vulkan and (args.views or args.settled or args.batch or args.transfer or args.independent):
+        ap.error("Use --vulkan on its own")
+    if args.previous_cuda and not (args.vulkan or args.transfer):
+        ap.error("Use --previous-cuda only with --vulkan or --transfer")
+    if args.compression is None:
+        args.compression = "1" if args.vulkan else "0"
+    if args.vulkan and args.repeats < 2:
+        ap.error("Use at least two repetitions with --vulkan")
     maps = [m if m.startswith(("/Engine/", "/Game/")) else "/Game/ArchvisProject/Levels/" + m
             for m in args.maps]
     if len({Path(m).name for m in maps}) != len(maps):
         ap.error("Map basenames must be distinct")
+    if args.pin_static and not args.independent:
+        ap.error("--pin-static requires --independent")
+    if args.independent and (args.views or args.settled or args.batch or args.transfer):
+        ap.error("Use --independent on its own")
     if args.transfer and (args.views or args.settled or args.batch):
         ap.error("Use --transfer on its own")
     if args.views and (args.settled or args.batch):
@@ -234,7 +330,7 @@ def main():
     bootstrap.write_text(
         BOOTSTRAP.replace("DAEMON_PATH", repr(str(ROOT / "agentrender/backends/ue_daemon.py")))
     )
-    project = BASE / "projects/OfficialArchvis/OfficialArchvis.uproject"
+    project = args.project.resolve() if args.project else BASE / "projects/OfficialArchvis/OfficialArchvis.uproject"
     rows = []
     meta = {}
 
@@ -262,8 +358,11 @@ def main():
         AR_UE_PORT=str(args.port),
         AR_UE_OUT_DIR=str(out),
         AGENTRENDER_ACCEL="cuda",
-        AR_CUDA_PNG_COMPRESSION="0",
+        AR_CUDA_PNG_COMPRESSION=args.compression,
     )
+    env.pop("AR_BENCH_LEGACY_CUDA", None)
+    if args.previous_cuda:
+        env["AR_BENCH_LEGACY_CUDA"] = str(args.previous_cuda.resolve(strict=True))
     cmd = [
         str(BASE / "launch_editor.sh"),
         str(project),
@@ -320,6 +419,54 @@ def main():
                 raise RuntimeError("Unexpected loaded world")
             print(map_name, camera, flush=True)
             time.sleep(2)
+            if args.vulkan:
+                call(dict(op="warm_profile",det=False))
+                for case,w,h,region,linear,capture in [
+                   ('linear',1920,1080,[0,0,1920,1080],True,False),
+                   ('bgra',1920,1080,[0,0,1920,1080],False,False),
+                   ('odd',1279,721,[15,17,1207,651],True,False),
+                   ('crop',1920,1080,[700,384,251,233],False,False),
+                   ('capture_linear',1920,1080,[0,0,1920,1080],True,True),
+                   ('capture_bgra',1920,1080,[0,0,1920,1080],False,True)]:
+                    for i in range(args.repeats+4):
+                        modes=[0,2] if i%2 else [2,0]
+                        result=call(dict(op='surface',view=make_views(camera,i//3)[i%3],res=[w,h],region=region,
+                            linear=linear,capture=capture,modes=modes))
+                        if not result['loaded'] or not all(t[2] for t in result['results']):
+                            raise RuntimeError(str(result))
+                        if i>=4:
+                            rows.append(dict(scene=map_name,case=case,i=i,**result))
+                    save()
+                    print(map_name,case,len(rows),flush=True)
+                transfer = out/"transfer.json"
+                pairs = json.loads(transfer.read_text()) if mi else []
+                pairs.extend(benchmark_transfer(call, camera, map_name, args.repeats // 2))
+                transfer.write_text(json.dumps(pairs, indent=1))
+            if args.independent or args.vulkan:
+                trials = out/"independent.json"
+                controls = json.loads(trials.read_text()) if args.vulkan and mi else []
+                repeats = args.repeats // 2 if args.vulkan else args.repeats
+                for profile, det in (("native", False), ("strict", True)):
+                    call(dict(op="warm_profile", det=det, pin_static=args.pin_static))
+                    for i in range(repeats + 2):
+                        order = ("base", "opt", "repeat") if not i % 2 else ("opt", "base", "repeat")
+                        row = dict(scene=map_name, profile=profile, i=i, order=order, pin_static=args.pin_static)
+                        for key in order:
+                            mode = "ue_baseline" if key != "opt" else "cycles_opt"
+                            q = "strict_1px" if det else "near_lossless"
+                            req = render(mode, f"{map_name}_{profile}_{i}_{key}.png", quality=q, det=det)
+                            start = time.perf_counter()
+                            response = call(req)
+                            row[key] = dict(ms=1000 * (time.perf_counter() - start), resp=response)
+                        if i >= 2:
+                            if args.vulkan:
+                                controls.append(row)
+                                trials.write_text(json.dumps(controls, indent=1))
+                            else:
+                                rows.append(row)
+                                save()
+                call(dict(op="static_capture", profile="off"))
+                continue
             if args.transfer:
                 rows.extend(benchmark_transfer(call, camera, map_name, args.repeats))
                 save()
@@ -376,7 +523,7 @@ def main():
             for name, mode, fmt, q, fixed in candidates:
                 det = q == "strict_1px"
                 if fmt == "shm":
-                    call(dict(op="warm_profile", det=det))
+                    call(dict(op="warm_profile", det=det, pin_static=args.pin_static))
                     try:
                         call(dict(op="static_capture", profile=fixed))
                     except RuntimeError as exc:

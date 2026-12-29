@@ -161,3 +161,64 @@ def test_pipeline_audit_separates_legacy_age_and_completed_fps():
     assert data["pipelined"]["completed_fps"] == pytest.approx(100)
     legacy = analyze("\n".join(lines[1:]), frames)
     assert legacy["async"]["published"] == 100 and "pipelined" not in legacy
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux viewport")
+@pytest.mark.parametrize("mapped", [True, False])
+def test_viewport_owned_regions_resize_and_truncation(tmp_path, monkeypatch, mapped):
+    path = tmp_path/"stream"
+    path.touch(mode=0o600)
+    original = os.open
+    monkeypatch.setattr(os, "open", lambda name, flags: original(path, flags))
+    if not mapped:
+        monkeypatch.setattr("agentrender.viewport.mmap.mmap", Mock(side_effect=OSError()))
+    with GameViewport(55) as vp, path.open("wb", buffering=0) as writer:
+        def publish(seq, height, width):
+            image = np.arange(height*width*4, dtype=np.uint8).reshape(height, width, 4) + seq
+            writer.seek(0)
+            writer.write(_HEADER.pack(_MAGIC, seq, 1, 2, 0, width, height, 2, 55, seq))
+            writer.write(image.tobytes())
+            return image
+
+        first = publish(1, 5, 7)
+        frame = vp.read(region=(1, 1, 5, 3), step=2)
+        assert frame.order == "RGBA"
+        assert vp.read(after=1, step=2) is None
+        for seq, size in enumerate(((11, 13), (2, 3), (4, 7)), start=2):
+            image = publish(seq, *size)
+            out = np.empty_like(image[::3, ::3])
+            assert vp.read(step=3, out=out).pixels is out
+            np.testing.assert_array_equal(out, image[::3, ::3])
+            np.testing.assert_array_equal(vp.read().pixels, image)
+        np.testing.assert_array_equal(frame.pixels, first[1:4:2, 1:6:2])
+        for region in ((-1, 0, 1, 1), (1, 1, 7, 1), (0, 0, 0, 1), (1, 2), (True, 1, 1, 1)):
+            with pytest.raises(ValueError):
+                vp.read(region=region)
+        for step in (False, 0, -1, 1.5, 4097):
+            with pytest.raises(ValueError):
+                vp.read(step=step)
+        with pytest.raises(ValueError):
+            vp.read(step=2, out=image)
+        writer.truncate(_HEADER.size + 4)
+        with pytest.raises(RuntimeError, match="Short"):
+            vp.read(region=(0, 0, 1, 1))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux viewport")
+def test_parallel_viewport_exact_copy_and_cleanup(tmp_path, monkeypatch):
+    path = tmp_path/"stream"
+    path.touch(mode=0o600)
+    source = np.random.default_rng(5).integers(256, size=(731, 1237, 4), dtype=np.uint8)
+    path.write_bytes(_HEADER.pack(_MAGIC, 7, 1, 2, 1, 1237, 731, 1, 77, 5) + source.tobytes())
+    original = os.open
+    monkeypatch.setattr(os, "open", lambda name, flags: original(path, flags))
+    for n in (1, 3, 6):
+        with GameViewport(77, copy_threads=n) as vp:
+            frame = vp.read()
+            assert (vp._pool is None) == (n == 1)
+            np.testing.assert_array_equal(frame.pixels, source)
+            np.testing.assert_array_equal(vp.read(region=(4, 2, 1231, 715)).pixels, source[2:717, 4:1235])
+        assert vp._pool is None and vp._mapping is None
+    for invalid in (0, True, 1.5, 17):
+        with pytest.raises(ValueError):
+            GameViewport(77, copy_threads=invalid)

@@ -20,7 +20,24 @@ def dispatch_tool(client: AgentRenderClient, name: str, args: Dict[str, Any]) ->
     return dispatch_tool_call(client, name, args)
 
 
-def handle_mcp_line(client: AgentRenderClient, raw_line: str) -> Optional[Dict[str, Any]]:
+def _build_tool(build_config):
+    from .build_pipeline import config
+    return {
+        "name": "manage_local_build",
+        "description": ("Manage trusted, pinned local builds. Plan first. Start is asynchronous. "
+                        "Poll status until ready, then activate. Rollback restores default selection."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string", "enum": list(config(build_config))},
+                "action": {"type": "string", "enum": ["plan", "start", "status", "activate", "rollback"]},
+            },
+            "required": ["target", "action"], "additionalProperties": False,
+        },
+    }
+
+
+def handle_mcp_line(client: AgentRenderClient, raw_line: str, build_config=None) -> Optional[Dict[str, Any]]:
     line = raw_line.strip()
     if not line:
         return None
@@ -51,13 +68,27 @@ def handle_mcp_line(client: AgentRenderClient, raw_line: str) -> Optional[Dict[s
             "capabilities": {"tools": {}},
         }
     elif method == "tools/list":
-        result = {"tools": TOOLS}
+        try:
+            result = {"tools": TOOLS + ([_build_tool(build_config)] if build_config else [])}
+        except (OSError, ValueError, TypeError) as exc:
+            return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": str(exc)}}
     elif method == "tools/call":
         try:
             if "name" not in params:
                 raise ValueError("Missing 'name' in tools/call params.")
-            out = dispatch_tool_call(client, str(params["name"]), params.get("arguments") or {})
+            if build_config and params["name"] == "manage_local_build":
+                from .build_pipeline import build
+                args = params.get("arguments")
+                schema = _build_tool(build_config)["inputSchema"]["properties"]
+                if (not isinstance(args, dict) or set(args) != set(schema)
+                        or any(args[k] not in spec["enum"] for k, spec in schema.items())):
+                    raise ValueError("Expected only an allowed action and configured target")
+                out = build(args["action"], args["target"], build_config)
+            else:
+                out = dispatch_tool_call(client, str(params["name"]), params.get("arguments") or {})
             result = {"content": [{"type": "text", "text": json.dumps(out)}]}
+            if params["name"] == "manage_local_build" and not out["ok"]:
+                result["isError"] = True
         except Exception as e:
             result = {
                 "content": [{"type": "text", "text": json.dumps({"ok": False, "error": str(e)})}],
@@ -82,12 +113,15 @@ def serve_stdio(
     port: int = 9912,
     in_stream: Optional[TextIO] = None,
     out_stream: Optional[TextIO] = None,
+    build_config=None,
 ) -> None:
+    if build_config:
+        _build_tool(build_config)
     client = AgentRenderClient(host=host, port=port)
     inp = in_stream or sys.stdin
     outp = out_stream or sys.stdout
     for raw_line in inp:
-        resp = handle_mcp_line(client, raw_line)
+        resp = handle_mcp_line(client, raw_line, build_config)
         if resp is not None:
             outp.write(json.dumps(resp) + "\n")
             outp.flush()

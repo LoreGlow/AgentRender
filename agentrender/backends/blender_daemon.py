@@ -53,7 +53,9 @@ if PKG_ROOT not in sys.path:
 
 from agentrender import __version__
 from agentrender.accelerators import get_accelerator
-from agentrender.nvidia_profiles import EditProfile, auto_full_reason
+from agentrender.nvidia_profiles import (
+    EditProfile, auto_full_reason, combined_only, object_full_reason, pixel_border, scene_full_reason,
+)
 from agentrender.ai_native_ops import (
     MultiModalSHMPublisher,
     apply_linear_hdr_postprocess,
@@ -530,11 +532,14 @@ def configure_cycles_engine(scene, quality_mode: str = "strict", requested_sampl
     set_rna_if_changed(scene.render, "threads_mode", orig["threads_mode"])
     if orig["threads_mode"] == 'FIXED':
         set_rna_if_changed(scene.render, "threads", orig["threads"])
-    # If switching between deterministic software STATIC_BVH (strict_1px) and Hardware MetalRT (near_lossless/fast_ai),
-    # flush the old persistent session once so Cycles activates the new BVH engine immediately!
-    if STATE.pop("_bvh_flush_pending", False):
+    flush = STATE.pop("_bvh_flush_pending", False)
+    if flush:
         set_rna_if_changed(scene.render, "use_persistent_data", False)
-    else:
+    # A strict BVH transition must match the reference session lifetime. Keeping
+    # its first frame can change subsequent samples after camera or mesh edits.
+    fast_transition = (not is_strict_1px and sys.platform == "linux"
+                       and STATE["compute_device_type"] == "OPTIX")
+    if not flush or fast_transition:
         set_rna_if_changed(scene.render, "use_persistent_data", True)
     # Preserve native compositor_device in strict_1px (avoids GPU Blur/LensDist float16 reduction jitter!)
     set_rna_if_changed(scene.render, "compositor_device", orig["compositor_device"] if is_strict_1px else 'GPU')
@@ -1411,6 +1416,11 @@ def project_single_object_roi_tiles(scene, obj_name: str, pad: float = 0.038, in
         return [b] if b else []
 
     inst_bounds_list = _get_all_instance_world_bounds_list(scene, obj)
+    # For camera-only meshes still project every instance, but no secondary
+    # ray can carry the edit onto another surface.
+    camera_only = bool(NVIDIA_ACC and NVIDIA_ACC.available and object_full_reason(obj) is None)
+    if camera_only:
+        include_shadow_cone = False
     key_lights = [
         o for o in scene.objects
         if o.type == 'LIGHT' and not o.hide_render and o.data.type in ('SUN', 'POINT', 'SPOT', 'AREA')
@@ -1448,7 +1458,7 @@ def project_single_object_roi_tiles(scene, obj_name: str, pad: float = 0.038, in
 
         a_box = _project_pts_to_box(scene, cam, actor_pts, pad)
         s_box = _project_pts_to_box(scene, cam, shadow_pts, pad * 0.8) if shadow_pts else None
-        r_box = _project_planar_reflection_box(scene, cam, actor_pts, pad)
+        r_box = None if camera_only else _project_planar_reflection_box(scene, cam, actor_pts, pad)
 
         if visibility is not None and a_box and len(inst_bounds_list)>1 and depsgraph:
             visibility.append((a_box, _deeply_occluded(scene, depsgraph, obj, actor_pts)))
@@ -1515,7 +1525,7 @@ def quantize_roi_for_buffer_reuse(roi: tuple, w: int, h: int, bucket_px: int = 3
     # Align x0_px and y0_px to multiples of 4 so 75% (3/4) Fast-AI ROI scaling maps to EXACT integer pixels (0.0 px shift!)
     x0_px = max(0, min(w - qw, (int(round(cx - 0.5 * qw)) // 4) * 4))
     y0_px = max(0, min(h - qh, (int(round(cy - 0.5 * qh)) // 4) * 4))
-    # Offset by +0.001 px inside pixel grid so float->int rounding in Cycles `BufferParams` is 100% deterministic
+    # Keep exact edges here. Convert to float32 only at the Blender boundary.
     u0 = x0_px / float(w)
     u1 = (x0_px + qw) / float(w)
     v0 = y0_px / float(h)
@@ -1749,6 +1759,8 @@ def update_frame_cache(cache_dict: dict, scene, path_or_arr, w: int, h: int, fra
         cache_dict["rgba8"] = None
 
     cache_dict.pop("edit_profile", None)
+    cache_dict.pop("guard_auto", None)
+    cache_dict.pop("pre_edit_full_reason", None)
     cache_dict["w"] = int(w)
     cache_dict["h"] = int(h)
     cache_dict["frame"] = int(frame)
@@ -1800,6 +1812,9 @@ def validate_still_cache_for_roi(
         return False, "film_transparent_changed"
     if STATE["global_dirty"]:
         return False, "global_dirty_flag"
+    if c.get("pre_edit_full_reason"):
+        # Pre-edit bounds are unavailable even if a later request changes policy.
+        return False, c["pre_edit_full_reason"]
     if c["cam_sig"] != compute_camera_signature(scene):
         return False, "camera_pose_or_lens_changed"
     if c["env_sig"] != compute_global_env_signature(scene):
@@ -2126,10 +2141,21 @@ def detect_video_motion_regime(scene, f_start: int, f_end: int):
 # =========================================================================
 # Core Full-Frame & ROI Render Executors (Shared by `cycles_opt` & Fallback)
 # =========================================================================
+def _can_omit_passes():
+    if not NVIDIA_ACC or not NVIDIA_ACC.available or os.environ.get("AR_KEEP_PASSES") == "1":
+        return False
+    # Render callbacks may consume Render Result or change pass dependencies.
+    return not any(getattr(bpy.app.handlers, event) for event in (
+        "render_init", "render_pre", "render_post", "render_write", "render_complete",
+        "frame_change_pre", "frame_change_post",
+    ))
+
+
 def _execute_full_cycles_render(scene, w: int, h: int, frame: int, out_path: str, req: dict, quality_mode: str) -> dict:
     phase_start = time.perf_counter()
     phase_ms = {}
     fname = os.path.basename(out_path)
+    omitted = 0
     shm_info = None
     requested_spp = int(req.get("samples", 16))
     ath = req.get("adaptive_threshold")
@@ -2239,7 +2265,11 @@ def _execute_full_cycles_render(scene, w: int, h: int, frame: int, out_path: str
         set_rna_if_changed(scene.render.image_settings, "file_format", 'TARGA_RAW')
         scene.render.filepath = tmp_full
         phase_start = time.perf_counter()
-        bpy.ops.render.render(write_still=True)
+        color_job = (req.get("nvidia_tier") or req.get("guard_local_edit")) and quality_mode in (
+            "near_lossless", "strict_1px",
+        )
+        with combined_only(scene, color_job and _can_omit_passes()) as omitted:
+            bpy.ops.render.render(write_still=True)
         phase_ms["render_and_scratch_write"] = (time.perf_counter() - phase_start) * 1000
         set_rna_if_changed(scene.render.image_settings, "file_format", 'PNG')
 
@@ -2297,6 +2327,11 @@ def _execute_full_cycles_render(scene, w: int, h: int, frame: int, out_path: str
 
     if not req.get("cache_frame",True):
         STATE["still_cache"] = _empty_frame_cache()
+    elif NVIDIA_ACC and NVIDIA_ACC.available and quality_mode == "near_lossless":
+        STATE["still_cache"]["guard_auto"] = (
+            (req.get("nvidia_tier") in ("balanced", "relaxed") or req.get("guard_local_edit", False))
+            and req.get("nvidia_roi_policy", "auto") == "auto"
+        )
     STATE["dirty_objects"].clear()
     STATE["pre_visibility"].clear()
     STATE["dirty_pre_rois"].clear()
@@ -2305,6 +2340,7 @@ def _execute_full_cycles_render(scene, w: int, h: int, frame: int, out_path: str
         "bytes": nbytes,
         "output_format": output_format,
         "cached_frame": bool(req.get("cache_frame", True)),
+        "omitted_passes": omitted,
         "telemetry": get_effective_cycles_telemetry(scene, quality_mode, internal_w, internal_h),
         "effective_samples": eff_spp,
         "phase_ms": {k: round(v, 3) for k, v in phase_ms.items()},
@@ -2412,8 +2448,9 @@ def _render_animation_batch(scene, req):
         with tempfile.TemporaryDirectory(dir=SHM_DIR) as temp:
             render.filepath = os.path.join(temp, "img_######")
             paths = [render.frame_path(frame=i) for i in range(first, first + count)]
-            if "FINISHED" not in bpy.ops.render.render(animation=True):
-                raise RuntimeError("Animation render cancelled")
+            with combined_only(scene, _can_omit_passes()) as omitted:
+                if "FINISHED" not in bpy.ops.render.render(animation=True):
+                    raise RuntimeError("Animation render cancelled")
             for path, dst in zip(paths, target):
                 NVIDIA_ACC.native.load_tga_into(path, dst)
         telemetry = get_effective_cycles_telemetry(scene, quality, w, h)
@@ -2423,7 +2460,7 @@ def _render_animation_batch(scene, req):
          render.image_settings.color_mode, scene.use_preview_range) = original
         scene.frame_set(frame, subframe=subframe)
     STATE["shm_rev"] = int(STATE.get("shm_rev", 0)) + 1
-    return dict(ok=True, mode="animation_batch", frames=count, frame_start=first, tier=tier,
+    return dict(ok=True, mode="animation_batch", omitted_passes=omitted, frames=count, frame_start=first, tier=tier,
                 output_format="shm", cached_frame=False, telemetry=telemetry, res=f"{w}x{h}",
                 bytes=target.nbytes, shm_name=STATE["shm_block"].name, shm_rev=STATE["shm_rev"],
                 ms=round((time.perf_counter() - start) * 1000, 3))
@@ -2444,12 +2481,20 @@ def _apply_transform(o, req):
 
 
 
-def _needs_pre_edit_roi(name):
-    # Only valid still bases consume pre-edit projections. Dirty flags and
-    # revision tracking still run even when expensive ray casts can be skipped.
+def _needs_pre_edit_roi(scene, obj):
     base = STATE["still_cache"]
-    return (not STATE["global_dirty"] and name not in STATE["dirty_pre_rois"]
-            and (base["rgba8"] is not None or base.get("rgba_f32") is not None))
+    if (STATE["global_dirty"] or base.get("pre_edit_full_reason")
+            or obj.name in STATE["dirty_pre_rois"]
+            or (base["rgba8"] is None and base.get("rgba_f32") is None)):
+        return False
+    if base.get("guard_auto"):
+        reason = scene_full_reason(scene, base["motion_blur"]) or object_full_reason(obj)
+        if reason:
+            # The auto policy already requires a full refresh. Invalidate the
+            # whole base before skipping any shadow and visibility projections.
+            base["pre_edit_full_reason"] = reason
+            return False
+    return True
 
 
 def _verify_one(req, t0, scene, depsgraph):
@@ -2649,7 +2694,7 @@ def handle_request(req: dict) -> dict:
             STATE["global_dirty"] = True
         elif o.type == 'LIGHT':
             STATE["global_dirty"] = True
-        elif _needs_pre_edit_roi(name):
+        elif _needs_pre_edit_roi(scene, o):
             bpy.context.view_layer.update()
             visibility = [] if NVIDIA_ACC else None
             pre_tiles = project_single_object_roi_tiles(scene, name, pad=0.015, include_shadow_cone=True, visibility=visibility)
@@ -2725,7 +2770,7 @@ def handle_request(req: dict) -> dict:
 
         bpy.context.view_layer.update()
         for ao in affected_objs:
-            if _needs_pre_edit_roi(ao.name):
+            if _needs_pre_edit_roi(scene, ao):
                 pt = project_single_object_roi_tiles(scene, ao.name, pad=0.015, include_shadow_cone=True)
                 if pt:
                     STATE["dirty_pre_rois"][ao.name] = pt
@@ -3157,27 +3202,40 @@ def handle_request(req: dict) -> dict:
                         continue
                     if profile:
                         set_rna_if_changed(scene.render, "use_crop_to_border", actions[r_idx]=="crop")
-                    set_rna_if_changed(scene.render, "border_min_x", roi[0])
-                    set_rna_if_changed(scene.render, "border_min_y", roi[1])
-                    set_rna_if_changed(scene.render, "border_max_x", roi[2])
-                    set_rna_if_changed(scene.render, "border_max_y", roi[3])
+                    border = pixel_border(roi, w, h) if NVIDIA_ACC and not use_scaled_roi else roi
+                    set_rna_if_changed(scene.render, "border_min_x", border[0])
+                    set_rna_if_changed(scene.render, "border_min_y", border[1])
+                    set_rna_if_changed(scene.render, "border_max_x", border[2])
+                    set_rna_if_changed(scene.render, "border_max_y", border[3])
                     patch_path = os.path.join(SHM_DIR if has_native_io else OUT_DIR, f"_patch_{r_idx}_{os.path.basename(fname)}{ext_patch}")
                     scene.render.filepath = patch_path
                     phase_start = time.perf_counter()
-                    bpy.ops.render.render(write_still=True)
+                    auto_crop = bool(profile and profile.policy == "auto" and actions[r_idx] == "crop"
+                                     and profile.samples == requested_spp and not use_scaled_roi)
+                    with combined_only(scene, auto_crop and _can_omit_passes()):
+                        bpy.ops.render.render(write_still=True)
                     phase_ms["render"] += (time.perf_counter() - phase_start) * 1000
                     phase_start = time.perf_counter()
                     is_last = (r_idx == len(rois) - 1)
-                    composite_roi_onto_target_cache(
-                        STATE["still_cache"],
-                        patch_path,
-                        (out_path if (is_last and write_disk and (not NVIDIA_ACC or IMAGE_ACC is not NVIDIA_ACC)) else None),
-                        roi,
-                        inset=2,
-                        feather=8,
-                        compensate_spillover=need_spillover,
-                        upsample_patch=use_scaled_roi,
-                    )
+                    if auto_crop and NVIDIA_ACC and IMAGE_ACC is NVIDIA_ACC:
+                        # The auto guard excludes denoising, compositing and
+                        # secondary rays. Copy the native patch exactly, with
+                        # no feathering or round trip through GPU memory.
+                        x0, y0, x1, y1 = (round(v*n) for v, n in zip(roi, (w, h, w, h)))
+                        patch = np.empty((y1-y0, x1-x0, 4), np.uint8)
+                        NVIDIA_ACC.native.load_tga_into(patch_path, patch)
+                        STATE["still_cache"]["rgba8"][h-y1:h-y0, x0:x1] = patch
+                    else:
+                        composite_roi_onto_target_cache(
+                            STATE["still_cache"],
+                            patch_path,
+                            (out_path if (is_last and write_disk and (not NVIDIA_ACC or IMAGE_ACC is not NVIDIA_ACC)) else None),
+                            roi,
+                            inset=2,
+                            feather=8,
+                            compensate_spillover=need_spillover,
+                            upsample_patch=use_scaled_roi,
+                        )
                     phase_ms["composite"] += (time.perf_counter() - phase_start) * 1000
                     try:
                         os.remove(patch_path)
@@ -3214,6 +3272,7 @@ def handle_request(req: dict) -> dict:
             STATE["pre_visibility"].clear()
             STATE["dirty_pre_rois"].clear()
             STATE["still_cache"]["edit_profile"] = profile
+            STATE["still_cache"]["guard_auto"] = bool(profile and profile.policy == "auto")
             res_roi = {
                 "nvidia_tier": profile.tier if profile else None,
                 "tile_actions": actions,
