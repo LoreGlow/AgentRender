@@ -1,7 +1,7 @@
-<h1 align="center"><img src="assets/agent-render.svg" alt="AgentRender" width="100%"></h1>
+<h1 align="center"><img src="assets/banner.svg" alt="AgentRender" width="100%" /></h1>
 
 <p align="center">
-  <b>English</b> · <a href="README_CN.md">简体中文</a> · <a href="https://loreglow.github.io/AgentRender/">Interactive demo</a> · <a href="comparison_gallery/promo_demo.mp4">Watch the video</a> · <a href="LICENSE">MIT</a>
+  <b>English</b> · <a href="README_CN.md">简体中文</a> · <a href="https://loreglow.github.io/AgentRender/">Interactive demo</a> · <a href="LICENSE">MIT</a>
 </p>
 
 **AgentRender lets AI agents edit 3D scenes and see the results in Blender and Unreal Engine.** Keep the scene open across requests, check placements before rendering, and send pixels straight to a vision model through shared memory.
@@ -10,7 +10,7 @@
 
 > **5.3.0-alpha.3 · Linux + NVIDIA development snapshot, unreleased**
 >
-> Use your installed editors. UE's same-frame PNG export matched all 36 pairs. **Native UE repeats and accelerated rerenders each passed 0/24 per tier** against a native reference. Release remains blocked. [Current validation](docs/VALIDATION.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
+> Start with your installed editors. [Validation](docs/VALIDATION.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
 ## Pick the right operation
 
@@ -105,46 +105,36 @@ Other targets include `claude-code`, `openai`, `anthropic` and `gemini`. To let 
 
 ## Performance
 
-### Unreal Engine independent rerenders · alpha.3
+We compared the native engines and the current AgentRender build on one Linux + NVIDIA host. Times are means per request. Speedups divide total native time by total AgentRender time before rounding.
 
-**Native UE also failed all three quality thresholds when compared with itself.** Each trial compares a second native render and an accelerated render against the same native reference. The table shows passes across two Archvis interiors.
+### Unreal Engine 5.9 · Vulkan independent rerenders
 
-| Tier | Native repeat vs native reference | Accelerated vs native reference |
-|---|---:|---:|
-| strict | 0/24 | 0/24 |
-| balanced | 0/24 | 0/24 |
-| relaxed | 0/24 | 0/24 |
+Each request captures the scene anew at 1920 × 1080. Timing starts at the client request and ends when the PNG is written. Both official Archvis maps have 12 trials per tier. Balanced and relaxed score the same captures separately.
 
-Each map contributes 12 trials per tier. Balanced and relaxed score the same captures. Native variability alone can fail these checks. Identical pass counts do not establish equivalent quality. We observed additional SSIM loss on both maps with the accelerated path. [Per-map timings and analysis](docs/VALIDATION.md#unreal-engine) · [Timing data](docs/alpha3-timings.csv)
+| Map | Tier | Native UE | AgentRender | Measured speedup |
+|---|---|---:|---:|---:|
+| Interior | strict | 276.51 ms | 31.32 ms | **8.83×** |
+| Interior | balanced / relaxed | 271.70 ms | 27.58 ms | **9.85×** |
+| Interior_Lightmass | strict | 258.57 ms | 42.43 ms | **6.09×** |
+| Interior_Lightmass | balanced / relaxed | 252.64 ms | 25.38 ms | **9.96×** |
 
-**[TODO](TODO.md)** · Investigate how to distinguish native UE frame-to-frame variation from errors introduced by acceleration, and validate the method on unseen scenes.
+**Native UE renders varied from frame to frame even with the camera and exposure fixed.** Native repeats and accelerated renders each passed 0/24 per tier against the same native reference. The ratios measure time only. Quality equivalence remains unverified. We will [refine UE testing](TODO.md) to separate native variation from additional error introduced by acceleration.
 
-### Historical comparison · alpha.2
+**Same-frame PNG export** measured readback and encoding separately. Mean time fell from 242.77 ms to 17.58 ms (**13.81×**) with exact RGBA matches in 36/36 pairs. This excludes capture and cannot be multiplied by the ratios above.
 
-#### Blender · independent full renders
+### Blender 4.5.3 · Cycles OptiX full renders
 
-**1× is official Blender 4.5.3 running Cycles OptiX without AgentRender**, with Persistent Data off. Within each tier, native Blender, [alpha.1](https://github.com/LoreGlow/AgentRender/commit/96802b86f071f555987c7241845efa40beca4b42) and alpha.2 use the same GPU, CPU thread count, resolution and sample budget. Each bar shows native time divided by that version's time. Longer bars mean faster renders.
+Official Classroom and BMW27 GPU scenes, 1280 × 720 at eight samples. The native baseline has Persistent Data off. CPU thread counts match within each tier. Times include the first frame and PNG output, excluding startup and scene loading.
 
-![Speedup over native Blender. Strict 1.73× and 2.02×, balanced 2.70× and 3.89×, relaxed 2.68× and 3.86× for alpha.1 and alpha.2 respectively.](assets/optix-timing.svg)
+| Tier | Native OptiX | AgentRender | Speedup | Quality passes |
+|---|---:|---:|---:|---:|
+| strict | 2192.84 ms | 1088.52 ms | **2.01×** | 20/20 |
+| balanced | 1287.47 ms | 372.80 ms | **3.45×** | 20/20 |
+| relaxed | 1252.10 ms | 349.91 ms | **3.58×** | 20/20 |
 
-**Classroom and BMW27 GPU** · 1280 × 720 · 8 samples · five focal lengths · two rounds. Both versions passed 20/20 frames per tier. Times include the first render and PNG output, excluding application startup and scene loading. Balanced and relaxed use the same default render settings with different [quality thresholds](agentrender/metrics.py).
+With Persistent Data on, native OptiX averaged 1090.36 ms in strict, close to AgentRender.
 
-- **With native Persistent Data enabled**, alpha.2 measured 0.996× in strict, 1.53× in balanced and 1.50× in relaxed.
-- **Optional [TBB worker](docs/STRICT_WORKER.md)** ran strict in 612 ms with 16 threads. It measured 3.40× against the one-thread native reference and passed 20/20. Against a 16-thread native reference it passed **10/20**. The chart keeps thread counts matched.
-
-#### Unreal Engine · same-frame PNG export
-
-| 1080p readback and export | Mean time | vs native UE |
-|---|---:|---:|
-| UE 5.9 native export | 249.22 ms | 1.00× |
-| Plugin with alpha.1 encoder | 90.28 ms | 2.76× |
-| Plugin with alpha.2 encoder | 17.89 ms | **13.93×** |
-
-All three paths exported the same 36 captured frames from two Archvis interiors. Decoded pixels matched exactly. The table excludes capture time and measures the encoder versions with the same plugin.
-
-**Independent rerenders remain unverified.** Each tier passed 0/24, including the native repeat control. Separately, the optional Vulkan patch measured 2.12× for linear color readback and 1.37× including SceneCapture. Small BGRA regions slowed down. These ratios overlap and cannot be multiplied or used to predict game FPS.
-
-[Benchmark details and reproduction](docs/RELEASE_5_3_ALPHA_2.md) · [Linux setup](docs/LINUX_NVIDIA.md) · [Earlier Apple M5 results](benchmark_suite/agentrender_bench_v1/AGENTRENDER_BENCH_REPORT.md) · [Quality study](benchmark_suite/tier3_benchmark_results/TIER3_BENCHMARK_REPORT.md)
+[Per-scene CSV](docs/alpha3-timings.csv) · [Quality analysis, game observation and reproduction](docs/VALIDATION.md) · [Earlier benchmarks](docs/RELEASE_5_3_ALPHA_2.md) · [Linux setup](docs/LINUX_NVIDIA.md) · [Apple M5 results](benchmark_suite/agentrender_bench_v1/AGENTRENDER_BENCH_REPORT.md)
 
 ## Contribute
 

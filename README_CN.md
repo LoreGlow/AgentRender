@@ -1,7 +1,7 @@
-<h1 align="center"><img src="assets/agent-render.svg" alt="AgentRender" width="100%"></h1>
+<h1 align="center"><img src="assets/banner.svg" alt="AgentRender" width="100%" /></h1>
 
 <p align="center">
-  <a href="README.md">English</a> · <b>简体中文</b> · <a href="https://loreglow.github.io/AgentRender/">交互演示</a> · <a href="comparison_gallery/promo_demo.mp4">观看视频</a> · <a href="LICENSE">MIT 许可</a>
+  <a href="README.md">English</a> · <b>简体中文</b> · <a href="https://loreglow.github.io/AgentRender/">交互演示</a> · <a href="LICENSE">MIT 许可</a>
 </p>
 
 **AgentRender 让 AI 在 Blender 和 Unreal Engine 里修改场景、检查布局、查看画面。** 场景可以一直保持打开。AI 摆好物体后，先检查是否悬空或被遮挡，需要看图时再渲染。视觉模型可以直接从共享内存读取像素。
@@ -10,7 +10,7 @@
 
 > **5.3.0-alpha.3 · Linux + NVIDIA 开发快照，尚未发布**
 >
-> 可直接使用本机编辑器。UE 同帧 PNG 导出通过了 36/36 对像素校验。独立重绘时，**原生 UE 自身复测和加速版对比原生在三档均为 0/24**，发布验收仍未通过。[当前验证结果](docs/VALIDATION.md) · [变更记录](CHANGELOG.md) · [安全说明](SECURITY.md)
+> 使用本机已安装的编辑器即可开始。[验证报告](docs/VALIDATION.md) · [变更记录](CHANGELOG.md) · [安全说明](SECURITY.md)
 
 ## 按任务选择接口
 
@@ -105,46 +105,36 @@ agentrender api --port 8090 --daemon-port 9912
 
 ## 性能实测
 
-### Unreal Engine 独立重绘 · alpha.3
+同一台 Linux + NVIDIA 主机，比较原生引擎与当前版 AgentRender。表中为单次请求的平均耗时，加速比按原生总耗时除以 AgentRender 总耗时计算，最后保留两位小数。
 
-**原生 UE 连续渲染同一场景，两次结果也未达到三档画质门槛。** 每组以一张原生图为参考，分别与另一张原生图和一张加速版图像比较。下表为两张 Archvis 室内地图的通过数。
+### Unreal Engine 5.9 · Vulkan 独立重绘
 
-| 档位 | 原生复测 vs 原生参考 | 加速版 vs 原生参考 |
-|---|---:|---:|
-| strict | 0/24 | 0/24 |
-| balanced | 0/24 | 0/24 |
-| relaxed | 0/24 | 0/24 |
+两张官方 Archvis 地图，1920 × 1080。每次请求都重新采集场景，计时从客户端发出请求到 PNG 写入完成。每张地图每档 12 组，balanced 和 relaxed 对同一批画面分别评分。
 
-每张地图每档 12 组。balanced 和 relaxed 对同一批图像分别评分。原生波动本身就足以导致验收失败，但相同的通过数不能证明画质等价。两张地图上，加速版相对原生复测都观察到了额外的 SSIM 损失。[分场景耗时与误差分析](docs/VALIDATION.md#unreal-engine) · [原始计时表](docs/alpha3-timings.csv)
+| 场景 | 画质档位 | 原生 UE | AgentRender | 实测加速比 |
+|---|---|---:|---:|---:|
+| Interior | strict | 276.51 ms | 31.32 ms | **8.83×** |
+| Interior | balanced / relaxed | 271.70 ms | 27.58 ms | **9.85×** |
+| Interior_Lightmass | strict | 258.57 ms | 42.43 ms | **6.09×** |
+| Interior_Lightmass | balanced / relaxed | 252.64 ms | 25.38 ms | **9.96×** |
 
-**[TODO](TODO.md)** · 后续将进一步研究 UE 评测方法，区分原生帧间波动和加速引入的额外误差，并在未参与调优的场景上验证。
+**即使相机和曝光固定，原生 UE 重绘同一场景时，画面也会在帧间波动。** 本次原生复测和加速版对比同一原生参考图，三档均为 0/24。上表仅反映耗时，画质等价性尚未验证。我们将[改进 UE 评测方法](TODO.md)，区分原生波动与加速引入的额外误差。
 
-### alpha.2 历史对照
+**同帧 PNG 导出**单独测量读回与编码，平均耗时由 242.77 ms 降至 17.58 ms（**13.81×**），36/36 对 RGBA 像素完全一致。此项不含场景采集，不能与上表倍数相乘。
 
-#### Blender 独立全帧重绘
+### Blender 4.5.3 · Cycles OptiX 全帧渲染
 
-**以未加载 AgentRender 的官方 Blender 4.5.3 为 1×**，使用 Cycles OptiX，关闭持久化数据。每档内，原生、[alpha.1](https://github.com/LoreGlow/AgentRender/commit/96802b86f071f555987c7241845efa40beca4b42) 和 alpha.2 使用同一张显卡、相同 CPU 线程数、分辨率和采样预算。加速比为原生总耗时除以对应版本总耗时。横条越长越快，右侧为每帧平均毫秒数。
+官方 Classroom 和 BMW27 GPU，1280 × 720，8 次采样。原生基线关闭持久化数据。每档两侧的 CPU 线程数相同，计时含首帧与 PNG 输出，不含启动和加载。
 
-![相对原生 Blender，alpha.1 和 alpha.2 的 strict 分别为 1.73×、2.02×，balanced 为 2.70×、3.89×，relaxed 为 2.68×、3.86×。](assets/optix-timing.svg)
+| 画质档位 | 原生 OptiX | AgentRender | 加速比 | 画质通过 |
+|---|---:|---:|---:|---:|
+| strict | 2192.84 ms | 1088.52 ms | **2.01×** | 20/20 |
+| balanced | 1287.47 ms | 372.80 ms | **3.45×** | 20/20 |
+| relaxed | 1252.10 ms | 349.91 ms | **3.58×** | 20/20 |
 
-**Classroom 与 BMW27 GPU** · 1280 × 720 · 8 次采样 · 五个焦距 · 两轮。两个版本每档均通过 20/20。计时包含首帧、渲染和 PNG 写出，排除启动和场景加载。balanced 和 relaxed 默认渲染设置相同，分别按各自的[画质标准](agentrender/metrics.py)验收。
+原生开启持久化数据后，strict 平均耗时为 1090.36 ms，与 AgentRender 接近。
 
-- **如果原生 Blender 开启持久化数据**，alpha.2 的 strict、balanced、relaxed 分别为 0.996×、1.53×、1.50×。
-- **[可选 TBB 启动器](docs/STRICT_WORKER.md)** 使用 16 线程，strict 平均每帧 612 ms。对单线程原生参考为 3.40×，通过 20/20。改用 16 线程原生参考时仅通过 **10/20**。主图只展示同线程对照。
-
-#### Unreal Engine 同帧 PNG 导出
-
-| 1080p 读回与导出 | 平均耗时 | 相对原生 UE |
-|---|---:|---:|
-| UE 5.9 原生导出 | 249.22 ms | 1.00× |
-| 插件搭配 alpha.1 编码器 | 90.28 ms | 2.76× |
-| 插件搭配 alpha.2 编码器 | 17.89 ms | **13.93×** |
-
-在两张 Archvis 室内地图中，每条路径都导出同一批 36 张已采集的画面，解码后像素完全一致。两版编码器共用相同插件，计时不含采集。
-
-**UE 独立重绘仍未通过验收。** 三档各通过 0/24，原生复测也各为 0/24。另测可选 Vulkan 补丁时，浮点颜色读回为 2.12×，计入 SceneCapture 后为 1.37×，小块 BGRA 区域读回出现回退。以上计时范围有重叠，不能把倍率相乘或据此推算游戏帧率。
-
-[完整口径与复现方式](docs/RELEASE_5_3_ALPHA_2.md) · [Linux 安装说明](docs/LINUX_NVIDIA.md) · [早期 Apple M5 测试](benchmark_suite/agentrender_bench_v1/AGENTRENDER_BENCH_REPORT.md) · [三档画质研究](benchmark_suite/tier3_benchmark_results/TIER3_BENCHMARK_REPORT.md)
+[分场景计时 CSV](docs/alpha3-timings.csv) · [画质分析、游戏读帧与复现步骤](docs/VALIDATION.md) · [历史测试](docs/RELEASE_5_3_ALPHA_2.md) · [Linux 安装说明](docs/LINUX_NVIDIA.md) · [Apple M5 测试](benchmark_suite/agentrender_bench_v1/AGENTRENDER_BENCH_REPORT.md)
 
 ## 参与项目
 

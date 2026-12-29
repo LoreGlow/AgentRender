@@ -12,6 +12,8 @@ The standard build keeps both installed editors. It detects libdeflate and can e
 
 ## Blender 4.5.3 · Cycles OptiX
 
+![Native OptiX, alpha.1 and alpha.2 by tier](../assets/optix-timing.svg)
+
 Linux x86-64 · NVIDIA RPBZZZ6 · driver 580.126.20 · 21 CPU quota · 2026-12-29
 
 The [comparison runner](../benchmark_suite/compare_optix_png.py) launched a separate process for each configuration. Each process rendered five changing focal lengths with PNG output, at 1280 × 720 and 8 samples. Two scenes and two rounds gave 20 frames per configuration. We reversed the run order across rounds. Timings include the first render and image output. They exclude startup, loading and scoring.
