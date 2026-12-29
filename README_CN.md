@@ -106,22 +106,26 @@ agentrender api --port 8090 --daemon-port 9912
 
 ### Blender 独立全帧重绘
 
-![每帧渲染与 PNG 写出耗时。相对 alpha.1，strict 提速 1.17 倍，strict 可选启动器提速 1.97 倍，balanced 和 relaxed 均提速 1.44 倍。](assets/optix-timing.svg)
+**以未加载 AgentRender 的官方 Blender 4.5.3 为 1×**，使用 Cycles OptiX，关闭持久化数据。每档内，原生、[alpha.1](https://github.com/LoreGlow/AgentRender/commit/96802b86f071f555987c7241845efa40beca4b42) 和 alpha.2 使用同一张显卡、相同 CPU 线程数、分辨率和采样预算。加速比为原生总耗时除以对应版本总耗时。横条越长越快，右侧为每帧平均毫秒数。
 
-**Classroom 与 BMW27 GPU** · 1280 × 720 · 8 次采样 · 五个焦距 · 两轮。图中横条表示每帧平均耗时，单位为毫秒，越短越快。统计包含首帧和 PNG 写出。对照版本是已经做过加速的 [alpha.1](https://github.com/LoreGlow/AgentRender/commit/96802b86f071f555987c7241845efa40beca4b42)。
+![相对原生 Blender，alpha.1 和 alpha.2 的 strict 分别为 1.73×、2.02×，balanced 为 2.70×、3.89×，relaxed 为 2.68×、3.86×。](assets/optix-timing.svg)
 
-以各档标准原生参考为准，图中四组均通过 20/20。strict 采用单线程原生参考。[可选 TBB 启动器](docs/STRICT_WORKER.md)使用 16 线程，改用 16 线程的原生参考时仅通过 **10/20**，差异集中在 Classroom。balanced 和 relaxed 默认渲染设置相同，分别按各自的[画质标准](agentrender/metrics.py)验收。
+**Classroom 与 BMW27 GPU** · 1280 × 720 · 8 次采样 · 五个焦距 · 两轮。两个版本每档均通过 20/20。计时包含首帧、渲染和 PNG 写出，排除启动和场景加载。balanced 和 relaxed 默认渲染设置相同，分别按各自的[画质标准](agentrender/metrics.py)验收。
 
-### Unreal Engine 分项实测
+- **如果原生 Blender 开启持久化数据**，alpha.2 的 strict、balanced、relaxed 分别为 0.996×、1.53×、1.50×。
+- **[可选 TBB 启动器](docs/STRICT_WORKER.md)** 使用 16 线程，strict 平均每帧 612 ms。对单线程原生参考为 3.40×，通过 20/20。改用 16 线程原生参考时仅通过 **10/20**。主图只展示同线程对照。
 
-| 两个 Archvis 室内场景 | 对照方式 | 加速比 |
-|---|---|---:|
-| 1080p 浮点颜色读回 | 原生与并行转换 | **2.12×** |
-| SceneCapture 加浮点读回 | 原生与并行转换 | **1.37×** |
-| 同一画面读回并导出 PNG | 上一版与新版编码器 | **5.05×** |
-| 独立重绘 | 三档各通过 0/24，原生复测也各为 0/24 | 未通过 |
+### Unreal Engine 同帧 PNG 导出
 
-以上计时范围有重叠，不能把倍率相乘或据此推算游戏帧率。实验性 Vulkan 模块默认关闭。本轮小块 BGRA 区域读回出现了回退。
+| 1080p 读回与导出 | 平均耗时 | 相对原生 UE |
+|---|---:|---:|
+| UE 5.9 原生导出 | 249.22 ms | 1.00× |
+| 插件搭配 alpha.1 编码器 | 90.28 ms | 2.76× |
+| 插件搭配 alpha.2 编码器 | 17.89 ms | **13.93×** |
+
+在两张 Archvis 室内地图中，每条路径都导出同一批 36 张已采集的画面，解码后像素完全一致。两版编码器共用相同插件，计时不含采集。
+
+**UE 独立重绘仍未通过验收。** 三档各通过 0/24，原生复测也各为 0/24。另测可选 Vulkan 补丁时，浮点颜色读回为 2.12×，计入 SceneCapture 后为 1.37×，小块 BGRA 区域读回出现回退。以上计时范围有重叠，不能把倍率相乘或据此推算游戏帧率。
 
 [完整口径与复现方式](docs/RELEASE_5_3_ALPHA_2.md) · [Linux 安装说明](docs/LINUX_NVIDIA.md) · [早期 Apple M5 测试](benchmark_suite/agentrender_bench_v1/AGENTRENDER_BENCH_REPORT.md) · [三档画质研究](benchmark_suite/tier3_benchmark_results/TIER3_BENCHMARK_REPORT.md)
 

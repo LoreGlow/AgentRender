@@ -106,22 +106,26 @@ Other targets include `claude-code`, `openai`, `anthropic` and `gemini`. To let 
 
 ### Blender · independent full renders
 
-![Mean PNG render time. Compared with alpha.1, strict is 1.17× faster, strict with the optional TBB worker 1.97×, balanced 1.44× and relaxed 1.44×.](assets/optix-timing.svg)
+**1× is official Blender 4.5.3 running Cycles OptiX without AgentRender**, with Persistent Data off. Within each tier, native Blender, [alpha.1](https://github.com/LoreGlow/AgentRender/commit/96802b86f071f555987c7241845efa40beca4b42) and alpha.2 use the same GPU, CPU thread count, resolution and sample budget. Each bar shows native time divided by that version's time. Longer bars mean faster renders.
 
-**Classroom and BMW27 GPU** · 1280 × 720 · 8 samples · five focal lengths · two rounds. Each bar shows the mean time including the first render and PNG output. The baseline is [alpha.1](https://github.com/LoreGlow/AgentRender/commit/96802b86f071f555987c7241845efa40beca4b42), which already uses acceleration.
+![Speedup over native Blender. Strict 1.73× and 2.02×, balanced 2.70× and 3.89×, relaxed 2.68× and 3.86× for alpha.1 and alpha.2 respectively.](assets/optix-timing.svg)
 
-Each configuration passed 20/20 frames against its standard native reference. The strict reference runs with one CPU thread. The [optional TBB worker](docs/STRICT_WORKER.md) uses 16 threads and passed **10/20** against a separate 16-thread native reference. The difference occurred on Classroom. Balanced and relaxed use the same default render settings and different [acceptance thresholds](agentrender/metrics.py).
+**Classroom and BMW27 GPU** · 1280 × 720 · 8 samples · five focal lengths · two rounds. Both versions passed 20/20 frames per tier. Times include the first render and PNG output, excluding application startup and scene loading. Balanced and relaxed use the same default render settings with different [quality thresholds](agentrender/metrics.py).
 
-### Unreal Engine · measured separately
+- **With native Persistent Data enabled**, alpha.2 measured 0.996× in strict, 1.53× in balanced and 1.50× in relaxed.
+- **Optional [TBB worker](docs/STRICT_WORKER.md)** ran strict in 612 ms with 16 threads. It measured 3.40× against the one-thread native reference and passed 20/20. Against a 16-thread native reference it passed **10/20**. The chart keeps thread counts matched.
 
-| Operation on two Archvis interiors | Comparison | Speedup |
-|---|---|---:|
-| 1080p linear color readback | Stock vs parallel conversion | **2.12×** |
-| SceneCapture plus linear readback | Stock vs parallel conversion | **1.37×** |
-| Readback and PNG export of the same frame | Previous vs new encoder | **5.05×** |
-| Independent renders | Each tier passed 0/24, including the native repeat control | Unverified |
+### Unreal Engine · same-frame PNG export
 
-The timings overlap. They cannot be multiplied or used to predict game FPS. The experimental Vulkan module is off by default. Small BGRA regions showed a slowdown in this run.
+| 1080p readback and export | Mean time | vs native UE |
+|---|---:|---:|
+| UE 5.9 native export | 249.22 ms | 1.00× |
+| Plugin with alpha.1 encoder | 90.28 ms | 2.76× |
+| Plugin with alpha.2 encoder | 17.89 ms | **13.93×** |
+
+All three paths exported the same 36 captured frames from two Archvis interiors. Decoded pixels matched exactly. The table excludes capture time and measures the encoder versions with the same plugin.
+
+**Independent rerenders remain unverified.** Each tier passed 0/24, including the native repeat control. Separately, the optional Vulkan patch measured 2.12× for linear color readback and 1.37× including SceneCapture. Small BGRA regions slowed down. These ratios overlap and cannot be multiplied or used to predict game FPS.
 
 [Benchmark details and reproduction](docs/RELEASE_5_3_ALPHA_2.md) · [Linux setup](docs/LINUX_NVIDIA.md) · [Earlier Apple M5 results](benchmark_suite/agentrender_bench_v1/AGENTRENDER_BENCH_REPORT.md) · [Quality study](benchmark_suite/tier3_benchmark_results/TIER3_BENCHMARK_REPORT.md)
 
