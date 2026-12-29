@@ -10,7 +10,7 @@
 
 > **5.3.0-alpha.3 · Linux + NVIDIA development snapshot, unreleased**
 >
-> Use your installed editors. UE's same-frame PNG export passed pixel checks. Independent rerenders still block release. [Current validation](docs/VALIDATION.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
+> Use your installed editors. UE's same-frame PNG export matched all 36 pairs. **Native UE repeats and accelerated rerenders each passed 0/24 per tier** against a native reference. Release remains blocked. [Current validation](docs/VALIDATION.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md)
 
 ## Pick the right operation
 
@@ -105,9 +105,23 @@ Other targets include `claude-code`, `openai`, `anthropic` and `gemini`. To let 
 
 ## Performance
 
-The figures below are the historical alpha.2 comparison. See [current validation](docs/VALIDATION.md) for new runs, game observation and failures.
+### Unreal Engine independent rerenders · alpha.3
 
-### Blender · independent full renders
+**Native UE also failed all three quality thresholds when compared with itself.** Each trial compares a second native render and an accelerated render against the same native reference. The table shows passes across two Archvis interiors.
+
+| Tier | Native repeat vs native reference | Accelerated vs native reference |
+|---|---:|---:|
+| strict | 0/24 | 0/24 |
+| balanced | 0/24 | 0/24 |
+| relaxed | 0/24 | 0/24 |
+
+Each map contributes 12 trials per tier. Balanced and relaxed score the same captures. Native variability alone can fail these checks. Identical pass counts do not establish equivalent quality. We observed additional SSIM loss on both maps with the accelerated path. [Per-map timings and analysis](docs/VALIDATION.md#unreal-engine) · [Timing data](docs/alpha3-timings.csv)
+
+**[TODO](TODO.md)** · Investigate how to distinguish native UE frame-to-frame variation from errors introduced by acceleration, and validate the method on unseen scenes.
+
+### Historical comparison · alpha.2
+
+#### Blender · independent full renders
 
 **1× is official Blender 4.5.3 running Cycles OptiX without AgentRender**, with Persistent Data off. Within each tier, native Blender, [alpha.1](https://github.com/LoreGlow/AgentRender/commit/96802b86f071f555987c7241845efa40beca4b42) and alpha.2 use the same GPU, CPU thread count, resolution and sample budget. Each bar shows native time divided by that version's time. Longer bars mean faster renders.
 
@@ -118,7 +132,7 @@ The figures below are the historical alpha.2 comparison. See [current validation
 - **With native Persistent Data enabled**, alpha.2 measured 0.996× in strict, 1.53× in balanced and 1.50× in relaxed.
 - **Optional [TBB worker](docs/STRICT_WORKER.md)** ran strict in 612 ms with 16 threads. It measured 3.40× against the one-thread native reference and passed 20/20. Against a 16-thread native reference it passed **10/20**. The chart keeps thread counts matched.
 
-### Unreal Engine · same-frame PNG export
+#### Unreal Engine · same-frame PNG export
 
 | 1080p readback and export | Mean time | vs native UE |
 |---|---:|---:|

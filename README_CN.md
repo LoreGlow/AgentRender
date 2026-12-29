@@ -10,7 +10,7 @@
 
 > **5.3.0-alpha.3 · Linux + NVIDIA 开发快照，尚未发布**
 >
-> 可直接使用本机编辑器。UE 同帧 PNG 导出通过了像素校验，独立重绘仍未通过发布验收。[当前验证结果](docs/VALIDATION.md) · [变更记录](CHANGELOG.md) · [安全说明](SECURITY.md)
+> 可直接使用本机编辑器。UE 同帧 PNG 导出通过了 36/36 对像素校验。独立重绘时，**原生 UE 自身复测和加速版对比原生在三档均为 0/24**，发布验收仍未通过。[当前验证结果](docs/VALIDATION.md) · [变更记录](CHANGELOG.md) · [安全说明](SECURITY.md)
 
 ## 按任务选择接口
 
@@ -105,9 +105,23 @@ agentrender api --port 8090 --daemon-port 9912
 
 ## 性能实测
 
-下图和表格保留 alpha.2 的历史测量。最新复测、游戏读帧和未通过项见[当前验证结果](docs/VALIDATION.md)。
+### Unreal Engine 独立重绘 · alpha.3
 
-### Blender 独立全帧重绘
+**原生 UE 连续渲染同一场景，两次结果也未达到三档画质门槛。** 每组以一张原生图为参考，分别与另一张原生图和一张加速版图像比较。下表为两张 Archvis 室内地图的通过数。
+
+| 档位 | 原生复测 vs 原生参考 | 加速版 vs 原生参考 |
+|---|---:|---:|
+| strict | 0/24 | 0/24 |
+| balanced | 0/24 | 0/24 |
+| relaxed | 0/24 | 0/24 |
+
+每张地图每档 12 组。balanced 和 relaxed 对同一批图像分别评分。原生波动本身就足以导致验收失败，但相同的通过数不能证明画质等价。两张地图上，加速版相对原生复测都观察到了额外的 SSIM 损失。[分场景耗时与误差分析](docs/VALIDATION.md#unreal-engine) · [原始计时表](docs/alpha3-timings.csv)
+
+**[TODO](TODO.md)** · 后续将进一步研究 UE 评测方法，区分原生帧间波动和加速引入的额外误差，并在未参与调优的场景上验证。
+
+### alpha.2 历史对照
+
+#### Blender 独立全帧重绘
 
 **以未加载 AgentRender 的官方 Blender 4.5.3 为 1×**，使用 Cycles OptiX，关闭持久化数据。每档内，原生、[alpha.1](https://github.com/LoreGlow/AgentRender/commit/96802b86f071f555987c7241845efa40beca4b42) 和 alpha.2 使用同一张显卡、相同 CPU 线程数、分辨率和采样预算。加速比为原生总耗时除以对应版本总耗时。横条越长越快，右侧为每帧平均毫秒数。
 
@@ -118,7 +132,7 @@ agentrender api --port 8090 --daemon-port 9912
 - **如果原生 Blender 开启持久化数据**，alpha.2 的 strict、balanced、relaxed 分别为 0.996×、1.53×、1.50×。
 - **[可选 TBB 启动器](docs/STRICT_WORKER.md)** 使用 16 线程，strict 平均每帧 612 ms。对单线程原生参考为 3.40×，通过 20/20。改用 16 线程原生参考时仅通过 **10/20**。主图只展示同线程对照。
 
-### Unreal Engine 同帧 PNG 导出
+#### Unreal Engine 同帧 PNG 导出
 
 | 1080p 读回与导出 | 平均耗时 | 相对原生 UE |
 |---|---:|---:|

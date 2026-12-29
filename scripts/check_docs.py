@@ -105,7 +105,7 @@ def check_validation():
 if __name__ == "__main__":
     if snippets(check_links(ROOT/"README.md")) != snippets(check_links(ROOT/"README_CN.md")):
         raise ValueError("English and Chinese quick starts differ")
-    for name in ("CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md", "docs/VALIDATION.md",
+    for name in ("TODO.md", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md", "docs/VALIDATION.md",
                  "docs/LOCAL_BUILDS.md", "docs/RELEASE_5_3_ALPHA_2.md", "docs/LINUX_NVIDIA.md"):
         check_links(ROOT/name)
     et.parse(ROOT/"assets/agent-render.svg")
